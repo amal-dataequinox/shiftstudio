@@ -279,7 +279,20 @@ export async function POST(request: Request) {
       }
       uploadMode = "multipart";
     } else {
-      const body = await request.json();
+      const rawText = await request.text();
+      let body: unknown;
+      try {
+        body = JSON.parse(rawText);
+      } catch {
+        try {
+          body = JSON.parse(rawText.replace(/\u00a0/g, " "));
+        } catch {
+          return NextResponse.json(
+            { error: "Invalid JSON request body." },
+            { status: 400 },
+          );
+        }
+      }
       if (!body || typeof body !== "object" || Array.isArray(body)) {
         return NextResponse.json(
           { error: "Request body must be a JSON object." },

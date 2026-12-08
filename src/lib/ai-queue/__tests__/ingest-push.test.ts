@@ -471,6 +471,31 @@ describe("DEQX 3-Step Push API — Atomic Patch, Single-Flight Claim & v2.0 Payl
     assert.equal(blankNums.audioUrl, null);
     assert.deepEqual(blankNums.rawImageUrls, ["https://cdn.deqx.in/img/cover.jpg"]);
 
+    const minimalSixField = IngestTicketJsonSchema.parse(
+      normalizeIngestTicketBody({
+        title: "Pure Kanjivaram Silk Saree",
+        description: "Maroon border with woven gold zari.",
+        price: "4999",
+        quantity: "3",
+        audioUrl: "https://cdn.deqx.in/audio/voice.ogg",
+        rawImageUrls: [
+          "https://cdn.deqx.in/img/cover.jpg",
+          "https://cdn.deqx.in/img/2.jpg",
+          "",
+          "",
+        ],
+      }),
+    );
+    assert.equal(minimalSixField.deqxTicketStatus, "new");
+    assert.equal(minimalSixField.sceneStyle, "auto");
+    assert.equal(minimalSixField.secondShotMode, "midshot_detail");
+    assert.equal(minimalSixField.autoProcess, true);
+    assert.equal(minimalSixField.autoPublish, "none");
+    assert.equal(minimalSixField.price, 4999);
+    assert.equal(minimalSixField.quantity, 3);
+    assert.equal(minimalSixField.audioUrl, "https://cdn.deqx.in/audio/voice.ogg");
+    assert.equal(minimalSixField.rawImageUrls.length, 2);
+
     assert.throws(() =>
       IngestTicketJsonSchema.parse(
         normalizeIngestTicketBody({

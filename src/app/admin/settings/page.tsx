@@ -868,18 +868,28 @@ function SettingsContent() {
   -F 'payload={"ticketId":"TKT-369470B8","title":"Kasavu Saree","productCategory":"Set Saree","price":2999,"quantity":1}'`}
                 />
                 <CopySnippet
-                  title="Mode C (HTTPS URLs) · Poll · Retry · Pull v2.0"
-                  code={`# Mode C push (auto-mirrors remote URLs into ShiftStudio storage):
-curl -X POST ${origin}/api/v1/ingest/tickets \\
-  -H "Authorization: Bearer YOUR_API_KEY" \\
-  -H "Idempotency-Key: deqx-tkt-369470b9-v1" \\
+                  title="Mode C — DEQX Workflow Push · Poll · Retry · Pull v2.0"
+                  code={`curl -X POST "${origin}/api/v1/ingest/tickets" \\
+  -H "Authorization: Bearer sst_live_YOUR_API_KEY" \\
   -H "Content-Type: application/json" \\
-  -d '{"ticketId":"TKT-369470B9","title":"Silk Saree","productCategory":"Set Saree","price":2499,"rawImageUrls":["https://cdn.example.com/saree.jpg"]}'
+  -d '{
+    "title": "{{ nodes.product_name.text }}",
+    "description": "{{ nodes.text_description.text }}",
+    "price": "{{ nodes.price.text }}",
+    "quantity": "{{ nodes.quantity.text }}",
+    "audioUrl": "{{ nodes.audio_description.url }}",
+    "rawImageUrls": [
+      "{{ nodes.cover_image.url }}",
+      "{{ nodes.image_2.url }}",
+      "{{ nodes.image_3.url }}",
+      "{{ nodes.image_4.url }}"
+    ]
+  }'
 
 # Poll progress / Retry / Step 3 pull v2.0 product:
-curl ${origin}/api/v1/ingest/tickets/TKT-369470B7 -H "Authorization: Bearer YOUR_API_KEY"
-curl -X POST ${origin}/api/v1/ingest/tickets/TKT-369470B7/retry -H "Authorization: Bearer YOUR_API_KEY"
-curl ${origin}/api/v1/ingest/products/TKT-369470B7 -H "Authorization: Bearer YOUR_API_KEY"`}
+curl "${origin}/api/v1/ingest/tickets/TICKET_ID" -H "Authorization: Bearer sst_live_YOUR_API_KEY"
+curl -X POST "${origin}/api/v1/ingest/tickets/TICKET_ID/retry" -H "Authorization: Bearer sst_live_YOUR_API_KEY"
+curl "${origin}/api/v1/ingest/products/TICKET_ID" -H "Authorization: Bearer sst_live_YOUR_API_KEY"`}
                 />
               </div>
             </div>
