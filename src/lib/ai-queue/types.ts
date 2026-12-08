@@ -1,0 +1,662 @@
+import { z } from "zod";
+
+export const PENDING_PRODUCT_STATUSES = [
+  "QUEUED",
+  "PROCESSING_AI",
+  "READY_FOR_REVIEW",
+  "ERROR_AI_GENERATION",
+  "APPROVED",
+  "REJECTED",
+] as const;
+
+export type PendingProductStatus = (typeof PENDING_PRODUCT_STATUSES)[number];
+
+export const SOURCE_TYPES = ["deqx", "manual", "webhook", "batch_cron"] as const;
+export type TicketSourceType = (typeof SOURCE_TYPES)[number];
+
+export const SCENE_STYLES = ["auto", "kerala_heritage", "neutral_studio"] as const;
+export type SceneStyle = (typeof SCENE_STYLES)[number];
+export type ResolvedSceneStyle = "kerala_heritage" | "neutral_studio";
+
+export const SECOND_SHOT_MODES = ["midshot_detail", "back_view"] as const;
+export type SecondShotMode = (typeof SECOND_SHOT_MODES)[number];
+
+export const SHOT_ANGLES = ["cover", "midshot_detail", "back"] as const;
+export type ShotAngle = (typeof SHOT_ANGLES)[number];
+
+export const PAIR_STATUSES = ["pending", "generated", "skipped", "failed"] as const;
+export type PairStatus = (typeof PAIR_STATUSES)[number];
+
+export const VALIDATION_STATUSES = ["passed", "flagged", "failed", "skipped"] as const;
+export type ValidationStatus = (typeof VALIDATION_STATUSES)[number];
+
+export const CATALOG_SELECTIONS = ["ai", "raw", "exclude"] as const;
+export type CatalogSelection = (typeof CATALOG_SELECTIONS)[number];
+
+export const DEQX_NOTE_STATUSES = ["skipped", "synced", "failed"] as const;
+export type DeqxNoteStatus = (typeof DEQX_NOTE_STATUSES)[number];
+
+export const DEFAULT_DEDUPE_MARKER = "[SNS-AI]";
+
+export interface ValidationChecks {
+  anatomyAndLimbs: boolean;
+  garmentColorMatch: boolean;
+  patternPreservation: boolean;
+  structuralDetails: boolean;
+  fabricTextureMatch: boolean;
+  noHallucinatedObjects: boolean;
+  backgroundCleanliness: boolean;
+}
+
+export interface ImageDimensions {
+  width: number;
+  height: number;
+}
+
+export interface PairValidationResult {
+  status: ValidationStatus;
+  score: number | null;
+  criticalFailure: boolean;
+  summary: string;
+  reasons: string[];
+  checks: ValidationChecks | null;
+  validatorModel: string | null;
+  mimeType: string | null;
+  bytes: number | null;
+  dimensions: ImageDimensions | null;
+  checkedAt: string;
+}
+
+export interface AttemptLogEntry {
+  attempt: number;
+  statusCode: number | null;
+  retryable: boolean;
+  durationMs: number;
+  error: string;
+  timestamp: string;
+}
+
+export interface ImageComparisonPair {
+  /** 0 = AI Hero (Shot 1), 1 = AI Secondary (Shot 2), 2..3 = extra raw reference photos */
+  index: number;
+  slotLabel: "heroShot" | "detailShot" | "rawRef3" | "rawRef4";
+  angle: ShotAngle | "reference";
+  rawUrl: string;
+  aiUrl: string | null;
+  storageBackend: "s3" | "supabase-storage" | "local-disk" | null;
+  storageKey: string | null;
+  providerId: "gemini" | "mock" | null;
+  modelId: string | null;
+  sceneStyleUsed: ResolvedSceneStyle | null;
+  usedShot1Anchor: boolean;
+  promptUsed: string | null;
+  negativePromptUsed: string | null;
+  referenceUrlsUsed: string[];
+  modelNotes: string | null;
+  status: PairStatus;
+  validation: PairValidationResult | null;
+  selectedForCatalog: CatalogSelection;
+  attempts: number;
+  attemptLogs: AttemptLogEntry[];
+  durationMs: number | null;
+  errorMessage: string | null;
+  generatedAt: string | null;
+}
+
+export interface ValidationSummary {
+  totalRaw: number;
+  targetedCount: number;
+  generatedCount: number;
+  failedCount: number;
+  skippedCount: number;
+  validationPassedCount: number;
+  validationFlaggedCount: number;
+  validationFailedCount: number;
+  validationSkippedCount: number;
+  overallPassed: boolean;
+  averageScore: number | null;
+  evaluatedAt: string;
+}
+
+export interface ErrorDetailEntry {
+  index: number;
+  angle: string;
+  modelId: string;
+  message: string;
+  statusCode: number | null;
+  attempts: number;
+  attemptLogs: AttemptLogEntry[];
+  timestamp: string;
+}
+
+// ---------- PRODUCT DRAFT (1:1 WITH SHIFTNSTYLE DB SCHEMA) ----------
+
+export const ProductDraftOptionSchema = z.object({
+  name: z.string().trim().min(1).max(80),
+  values: z.array(z.string().trim().min(1).max(80)).min(1).max(50),
+  position: z.number().int().min(0).default(0),
+});
+
+export const ProductDraftVariantSchema = z.object({
+  sku: z.string().trim().min(1).max(100),
+  option_values: z.record(z.string(), z.string()).default({}),
+  price: z.number().min(0).nullable().optional().default(null),
+  compare_at_price: z.number().min(0).nullable().optional().default(null),
+  stock: z.number().int().min(0).default(1),
+  low_stock_threshold: z.number().int().min(0).default(5),
+  is_active: z.boolean().default(true),
+});
+
+export const ProductDraftFaqSchema = z.object({
+  question: z.string().trim().min(1).max(300),
+  answer: z.string().trim().min(1).max(1200),
+  sort_order: z.number().int().min(0).default(0),
+});
+
+export const CatalogProductDraftSchema = z.object({
+  title: z.string().trim().min(1, "Title is required").max(200),
+  slug: z
+    .string()
+    .trim()
+    .min(1, "Slug is required")
+    .max(200)
+    .regex(/^[a-z0-9-]+$/, "Slug must be lowercase letters, digits, and hyphens"),
+  subtitle: z.string().trim().max(200).nullable().optional().default(null),
+  description: z.string().trim().max(20000).default(""),
+  base_price: z.number().min(0),
+  compare_at_price: z.number().min(0).nullable().optional().default(null),
+  currency: z.string().trim().max(10).default("INR"),
+  brand: z.string().trim().max(120).nullable().optional().default(null),
+  category_id: z.string().uuid().nullable().optional().default(null),
+  suggested_category_slug: z.string().trim().max(120).nullable().optional().default(null),
+  suggested_category_name: z.string().trim().max(120).nullable().optional().default(null),
+  auto_create_category: z.boolean().optional().default(false),
+  collection_ids: z.array(z.string().uuid()).max(20).optional().default([]),
+  tags: z.array(z.string().trim().min(1).max(50)).max(40).optional().default([]),
+  attributes: z.record(z.string(), z.string()).optional().default({}),
+  meta_title: z.string().trim().max(200).nullable().optional().default(null),
+  meta_description: z.string().trim().max(400).nullable().optional().default(null),
+  hero_image_alt: z.string().trim().max(240).nullable().optional().default(null),
+  secondary_image_alt: z.string().trim().max(240).nullable().optional().default(null),
+  options: z.array(ProductDraftOptionSchema).max(5).default([]),
+  variants: z.array(ProductDraftVariantSchema).min(1).max(100),
+  faqs: z.array(ProductDraftFaqSchema).max(12).optional().default([]),
+  source_price: z.number().min(0).nullable().optional().default(null),
+  source_quantity: z.number().int().min(0).nullable().optional().default(null),
+  price_warning: z.string().max(300).nullable().optional().default(null),
+  generated_by_model: z.string().max(120).nullable().optional().default(null),
+  generated_at: z.string().nullable().optional().default(null),
+});
+
+export type CatalogProductDraft = z.infer<typeof CatalogProductDraftSchema>;
+export type ProductDraftOption = z.infer<typeof ProductDraftOptionSchema>;
+export type ProductDraftVariant = z.infer<typeof ProductDraftVariantSchema>;
+export type ProductDraftFaq = z.infer<typeof ProductDraftFaqSchema>;
+
+export const INGEST_PIPELINE_STEPS = [
+  "queued",
+  "shot0_and_draft",
+  "shot1",
+  "finalize",
+  "ready_for_review",
+  "error",
+  "approved",
+  "rejected",
+] as const;
+
+export type IngestPipelineStep = (typeof INGEST_PIPELINE_STEPS)[number];
+
+export const AUTO_PUBLISH_MODES = ["none", "draft", "live_if_qa_passed"] as const;
+export type AutoPublishMode = (typeof AUTO_PUBLISH_MODES)[number];
+
+export type IngestUploadMode = "presigned" | "multipart" | "url_mirrored" | "url_direct";
+
+export interface IngestMeta {
+  channel: "deqx_push_api" | "legacy_webhook" | "deqx_webhook";
+  uploadMode: IngestUploadMode;
+  idempotencyKey: string | null;
+  callbackUrl: string | null;
+  autoPublish: AutoPublishMode;
+  autoPublishReason: string | null;
+  providerOverride: "gemini" | "mock" | null;
+  currentStep: IngestPipelineStep;
+  runNonce: string | null;
+  queuedAt: string;
+  startedAt: string | null;
+  heartbeatAt: string | null;
+  completedAt: string | null;
+  autoRetryCount: number;
+  externalMetadata: Record<string, string | number | boolean | null> | null;
+}
+
+export interface SourcePayloadMeta {
+  deqxSubject: string;
+  deqxDescription: string;
+  deqxBodyText: string;
+  deqxPriority: string;
+  deqxCategoryName: string | null;
+  parsedPrice: number | null;
+  parsedQuantity: number | null;
+  audioUrl: string | null;
+  customInstructions: string | null;
+  postDeqxInternalNote: boolean;
+  existingDeqxNoteDetected: boolean;
+  ingest?: IngestMeta;
+}
+
+export interface PendingProductRecord {
+  id: string;
+  ticketId: string;
+  sourceType: TicketSourceType;
+  batchRunId: string | null;
+  deqxTicketUuid: string | null;
+  deqxTicketStatus: string;
+  internalNote: string;
+  title: string | null;
+  productCategory: string;
+  resolvedProfileKey: string | null;
+  sceneStyle: SceneStyle;
+  resolvedSceneStyle: ResolvedSceneStyle;
+  secondShotMode: SecondShotMode;
+  status: PendingProductStatus;
+  needsManualAttention: boolean;
+  rawImageUrls: string[];
+  aiGeneratedUrls: (string | null)[];
+  comparisonPairs: ImageComparisonPair[];
+  garmentAttributes: string[];
+  sourcePayload: SourcePayloadMeta;
+  productDraft: CatalogProductDraft | null;
+  aiValidationSummary: ValidationSummary | null;
+  retryCount: number;
+  lastError: string | null;
+  errorDetails: ErrorDetailEntry[] | null;
+  deqxNoteStatus: DeqxNoteStatus;
+  deqxNoteError: string | null;
+  deqxNotedAt: string | null;
+  reviewNotes: string | null;
+  publishedProductId: string | null;
+  publishedSlug: string | null;
+  publishMode: "live" | "draft" | null;
+  reviewedBy: string | null;
+  reviewedAt: string | null;
+  publishedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PublishedProductRecord {
+  id: string;
+  slug: string;
+  title: string;
+  subtitle: string | null;
+  description: string | null;
+  brand: string | null;
+  category_id: string | null;
+  category_name?: string | null;
+  base_price: number;
+  compare_at_price: number | null;
+  currency: string;
+  hero_image: string | null;
+  tags: string[];
+  attributes: Record<string, string>;
+  meta_title: string | null;
+  meta_description: string | null;
+  is_active: boolean;
+  is_featured: boolean;
+  images: Array<{ url: string; alt: string | null; sort_order: number }>;
+  options: ProductDraftOption[];
+  variants: ProductDraftVariant[];
+  collection_ids: string[];
+  faqs: ProductDraftFaq[];
+  source_ticket_id?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface DeqxNewTicketListItem {
+  id: string;
+  ticketNumber: string;
+  subject: string;
+  cleanTitle: string;
+  status: string;
+  priority: string;
+  inferredCategory: string;
+  coverImageUrl: string | null;
+  rawImageCount: number;
+  price: number | null;
+  quantity: number | null;
+  hasAudioLink: boolean;
+  createdAt: string | null;
+  alreadyImported: boolean;
+  existingQueueStatus: PendingProductStatus | null;
+  existingPublishedSlug: string | null;
+  existingInternalNote: string | null;
+}
+
+export interface CatalogCategoryRef {
+  id: string;
+  slug: string;
+  name: string;
+  is_active: boolean;
+}
+
+export interface CatalogCollectionRef {
+  id: string;
+  slug: string;
+  name: string;
+}
+
+export interface BatchRunItemOutcome {
+  ticketId: string;
+  deqxTicketUuid: string | null;
+  title: string;
+  outcome: "succeeded" | "skipped_duplicate" | "skipped_no_images" | "failed" | "would_import";
+  status?: PendingProductStatus;
+  avgQaScore?: number | null;
+  error?: string;
+  durationMs?: number;
+}
+
+export interface BatchRunRecord {
+  id: string;
+  triggerType: "cron" | "internal_scheduler" | "manual" | "webhook";
+  slotKey: string | null;
+  dryRun: boolean;
+  status: "running" | "completed" | "partial" | "failed" | "skipped";
+  foundNew: number;
+  skippedDuplicate: number;
+  skippedNoImages: number;
+  processed: number;
+  succeeded: number;
+  failed: number;
+  items: BatchRunItemOutcome[];
+  summary: string | null;
+  error: string | null;
+  startedAt: string;
+  finishedAt: string | null;
+}
+
+export interface WebhookDeliveryRecord {
+  id: string;
+  eventType: string;
+  targetUrl: string;
+  httpStatus: number | null;
+  ok: boolean;
+  durationMs: number | null;
+  payloadSummary: Record<string, unknown>;
+  responseSnippet: string | null;
+  error: string | null;
+  deliveredAt: string;
+}
+
+export interface AiQueueDiagnostics {
+  storeName: string;
+  brandName: string;
+  storefrontUrl: string;
+  cdnBaseUrl: string;
+  dbBackend: "supabase" | "local";
+  mediaBackend: "s3" | "supabase-storage" | "local-disk";
+  migrationReady: boolean;
+  migrationError: string | null;
+  aiProvider: "gemini" | "mock";
+  geminiConfigured: boolean;
+  geminiImageModel: string;
+  geminiImageModelPro: string;
+  geminiValidatorModel: string;
+  deqxConfigured: boolean;
+  deqxTokenSource: "user_token" | "api_key" | null;
+  deqxWorkspaceId: string;
+  deqxWorkspaceName: string | null;
+  deqxError: string | null;
+  tokenExpiryWarning: string | null;
+  batchEnabled: boolean;
+  batchTimezone: string;
+  batchTimes: [string, string];
+  nextScheduledRuns: Array<{ slot: string; iso: string; label: string }>;
+  outboundWebhookEnabled: boolean;
+  devPreviewMode: boolean;
+}
+
+// ---------- API INPUT SCHEMAS ----------
+
+export const ListPendingInputSchema = z.object({
+  status: z
+    .enum([
+      "ALL",
+      "NEEDS_ATTENTION",
+      "QUEUED",
+      "PROCESSING_AI",
+      "READY_FOR_REVIEW",
+      "ERROR_AI_GENERATION",
+      "APPROVED",
+      "REJECTED",
+    ])
+    .optional()
+    .default("ALL"),
+  source: z.enum(["ALL", ...SOURCE_TYPES]).optional().default("ALL"),
+  q: z.string().trim().max(120).optional(),
+  limit: z.number().int().min(1).max(100).optional().default(60),
+  offset: z.number().int().min(0).optional().default(0),
+});
+
+export const InitDeqxTicketInputSchema = z.object({
+  ticketRef: z.string().trim().min(2).max(120),
+  sceneStyle: z.enum(SCENE_STYLES).optional().default("auto"),
+  secondShotMode: z.enum(SECOND_SHOT_MODES).optional().default("midshot_detail"),
+  customInstructions: z.string().trim().max(1000).optional(),
+  postDeqxInternalNote: z.boolean().optional().default(true),
+  forceReimport: z.boolean().optional().default(false),
+});
+
+export const CreateManualJobInputSchema = z.object({
+  ticketId: z.string().trim().max(100).optional(),
+  title: z.string().trim().min(2, "Title is required").max(180),
+  productCategory: z.string().trim().min(2, "Category is required").max(120),
+  description: z.string().trim().max(4000).optional().default(""),
+  rawImageUrls: z.array(z.string().trim().min(1).max(2000)).min(1, "Upload or add at least 1 product image").max(4),
+  garmentAttributes: z.array(z.string().trim().min(1).max(200)).max(24).optional().default([]),
+  price: z.number().min(0).nullable().optional().default(null),
+  quantity: z.number().int().min(0).nullable().optional().default(1),
+  sceneStyle: z.enum(SCENE_STYLES).optional().default("auto"),
+  secondShotMode: z.enum(SECOND_SHOT_MODES).optional().default("midshot_detail"),
+  customInstructions: z.string().trim().max(1000).optional(),
+  sourceType: z.enum(SOURCE_TYPES).optional().default("manual"),
+});
+
+export const GenerateShotInputSchema = z.object({
+  shotIndex: z.union([z.literal(0), z.literal(1)]),
+  sceneStyle: z.enum(SCENE_STYLES).optional(),
+  secondShotMode: z.enum(SECOND_SHOT_MODES).optional(),
+  customInstructions: z.string().trim().max(1000).optional(),
+  forceRegenerate: z.boolean().optional().default(false),
+  providerOverride: z.enum(["gemini", "mock"]).optional(),
+});
+
+export const UpdateTicketInputSchema = z.object({
+  status: z.enum(["READY_FOR_REVIEW", "REJECTED"]).optional(),
+  internalNote: z.string().max(1000).optional(),
+  reviewNotes: z.string().max(2000).nullable().optional(),
+  pairSelections: z
+    .array(
+      z.object({
+        index: z.number().int().min(0).max(3),
+        selectedForCatalog: z.enum(CATALOG_SELECTIONS),
+      }),
+    )
+    .max(4)
+    .optional(),
+  productDraft: CatalogProductDraftSchema.optional(),
+});
+
+export const PublishProductInputSchema = z.object({
+  mode: z.enum(["live", "draft"]).default("live"),
+  productDraft: CatalogProductDraftSchema.optional(),
+  pairSelections: z
+    .array(
+      z.object({
+        index: z.number().int().min(0).max(3),
+        selectedForCatalog: z.enum(CATALOG_SELECTIONS),
+      }),
+    )
+    .max(4)
+    .optional(),
+  internalNote: z.string().max(1000).optional(),
+  postDeqxInternalNote: z.boolean().optional().default(true),
+  allowRepublish: z.boolean().optional().default(false),
+});
+
+export const WebhookProcessInputSchema = CreateManualJobInputSchema.extend({
+  sourceType: z.enum(SOURCE_TYPES).optional().default("webhook"),
+  providerOverride: z.enum(["gemini", "mock"]).optional(),
+  forceRegenerate: z.boolean().optional().default(false),
+  async: z.boolean().optional().default(false),
+});
+
+export const IngestPresignFileSchema = z.object({
+  fileName: z.string().trim().min(1).max(200),
+  contentType: z.string().trim().min(3).max(100),
+  sizeBytes: z
+    .number()
+    .int()
+    .positive("File cannot be empty")
+    .max(20 * 1024 * 1024, "Maximum file size is 20 MB per image")
+    .optional(),
+});
+
+export const IngestPresignRequestSchema = z.object({
+  ticketId: z.string().trim().max(80).optional(),
+  files: z.array(IngestPresignFileSchema).min(1).max(4),
+  expiresInSeconds: z.number().int().min(60).max(1800).optional().default(600),
+});
+
+export const IngestTicketMetadataSchema = z.object({
+  ticketId: z.string().trim().max(80).optional(),
+  deqxTicketUuid: z.string().trim().max(120).nullable().optional(),
+  deqxTicketStatus: z.string().trim().max(40).optional().default("new"),
+  idempotencyKey: z.string().trim().min(1).max(160).optional(),
+  title: z.string().trim().min(2, "Product title is required").max(200),
+  productCategory: z.string().trim().min(1, "Category is required").max(120),
+  description: z.string().trim().max(12000).optional().default(""),
+  garmentAttributes: z.array(z.string().trim().min(1).max(200)).max(24).optional().default([]),
+  price: z.number().min(0).nullable().optional().default(null),
+  quantity: z.number().int().min(0).nullable().optional().default(1),
+  sceneStyle: z.enum(SCENE_STYLES).optional().default("auto"),
+  secondShotMode: z.enum(SECOND_SHOT_MODES).optional().default("midshot_detail"),
+  customInstructions: z.string().trim().max(1000).optional(),
+  postDeqxInternalNote: z.boolean().optional().default(false),
+  autoProcess: z.boolean().optional().default(true),
+  autoPublish: z.enum(AUTO_PUBLISH_MODES).optional().default("none"),
+  callbackUrl: z.string().trim().max(500).nullable().optional(),
+  mirrorUrls: z.boolean().optional(),
+  forceReimport: z.boolean().optional().default(false),
+  providerOverride: z.enum(["gemini", "mock"]).optional(),
+  externalMetadata: z
+    .record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.null()]))
+    .optional(),
+});
+
+export const IngestTicketJsonSchema = IngestTicketMetadataSchema.extend({
+  storageKeys: z.array(z.string().trim().min(1).max(500)).max(4).optional().default([]),
+  uploadedRefs: z.array(z.string().trim().min(1).max(500)).max(4).optional().default([]),
+  rawImageUrls: z.array(z.string().trim().min(1).max(2000)).max(4).optional().default([]),
+});
+
+export const IngestStepBodySchema = z.object({
+  ticketId: z.string().trim().min(1).max(80),
+  step: z.enum(["shot0_and_draft", "shot1", "finalize"]),
+  runNonce: z.string().trim().min(1).max(120),
+});
+
+export const IngestRetryBodySchema = z.object({
+  forceRegenerate: z.boolean().optional().default(false),
+  providerOverride: z.enum(["gemini", "mock"]).optional(),
+  autoPublish: z.enum(AUTO_PUBLISH_MODES).optional(),
+});
+
+export function slugifyText(input: string): string {
+  const cleaned = input
+    .toLowerCase()
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/&/g, " and ")
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .replace(/-{2,}/g, "-");
+  return cleaned.slice(0, 140) || "product";
+}
+
+export function buildDeterministicSku(
+  ticketId: string,
+  sizeValue?: string | null,
+  prefix = "SNS",
+): string {
+  const cleanPrefix =
+    prefix
+      .replace(/[^A-Za-z0-9]/g, "")
+      .toUpperCase()
+      .slice(0, 8) || "SNS";
+  const ticketToken =
+    ticketId
+      .replace(/^(?:TKT|MAN|WHK)[-_]?/i, "")
+      .replace(/[^A-Za-z0-9]/g, "")
+      .toUpperCase()
+      .slice(0, 10) || "ITEM";
+  const sizeToken =
+    (sizeValue ?? "STD")
+      .replace(/\bsize\b/gi, "")
+      .replace(/[^A-Za-z0-9]/g, "")
+      .toUpperCase()
+      .slice(0, 8) || "STD";
+  return `${cleanPrefix}-${ticketToken}-${sizeToken}`;
+}
+
+export function buildValidationSummary(pairs: ImageComparisonPair[]): ValidationSummary {
+  const targeted = pairs.filter((p) => p.index === 0 || p.index === 1);
+  let generatedCount = 0;
+  let failedCount = 0;
+  let skippedCount = 0;
+  let passedCount = 0;
+  let flaggedCount = 0;
+  let valFailedCount = 0;
+  let valSkippedCount = 0;
+  const scores: number[] = [];
+
+  for (const pair of pairs) {
+    if (pair.status === "generated") {
+      generatedCount += 1;
+      const vStatus = pair.validation?.status ?? "skipped";
+      if (vStatus === "passed") passedCount += 1;
+      else if (vStatus === "flagged") flaggedCount += 1;
+      else if (vStatus === "failed") valFailedCount += 1;
+      else valSkippedCount += 1;
+      if (typeof pair.validation?.score === "number") {
+        scores.push(pair.validation.score);
+      }
+    } else if (pair.status === "failed") {
+      failedCount += 1;
+    } else {
+      skippedCount += 1;
+    }
+  }
+
+  const averageScore =
+    scores.length > 0
+      ? Math.round(scores.reduce((sum, s) => sum + s, 0) / scores.length)
+      : null;
+
+  return {
+    totalRaw: pairs.length,
+    targetedCount: targeted.length,
+    generatedCount,
+    failedCount,
+    skippedCount,
+    validationPassedCount: passedCount,
+    validationFlaggedCount: flaggedCount,
+    validationFailedCount: valFailedCount,
+    validationSkippedCount: valSkippedCount,
+    overallPassed:
+      generatedCount >= 2 && failedCount === 0 && flaggedCount === 0 && valFailedCount === 0,
+    averageScore,
+    evaluatedAt: new Date().toISOString(),
+  };
+}

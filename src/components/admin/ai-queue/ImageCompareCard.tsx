@@ -1,0 +1,514 @@
+"use client";
+
+import {
+  AlertTriangle,
+  Check,
+  ChevronDown,
+  Columns2,
+  Link2,
+  Loader2,
+  RefreshCw,
+  SlidersHorizontal,
+  X,
+} from "lucide-react";
+import { useState } from "react";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "@/components/ui/primitives";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import type {
+  CatalogSelection,
+  ImageComparisonPair,
+  SceneStyle,
+  SecondShotMode,
+} from "@/lib/ai-queue/types";
+import { formatDurationMs, resolvePublicImageSrc } from "@/lib/format";
+import { cn } from "@/lib/utils";
+
+const CHECK_LABELS: Array<{
+  key: keyof NonNullable<NonNullable<ImageComparisonPair["validation"]>["checks"]>;
+  label: string;
+}> = [
+  { key: "anatomyAndLimbs", label: "Anatomy" },
+  { key: "garmentColorMatch", label: "Color" },
+  { key: "patternPreservation", label: "Pattern" },
+  { key: "structuralDetails", label: "Structure" },
+  { key: "fabricTextureMatch", label: "Texture" },
+  { key: "noHallucinatedObjects", label: "No Artifacts" },
+  { key: "backgroundCleanliness", label: "Backdrop" },
+];
+
+export function ImageCompareCard({
+  pair,
+  title,
+  subtitle,
+  cdnBaseUrl,
+  selection,
+  onSelectionChange,
+  onRegenerate,
+  regenerating,
+  defaultSceneStyle,
+  defaultSecondShotMode,
+}: {
+  pair: ImageComparisonPair;
+  title: string;
+  subtitle: string;
+  cdnBaseUrl?: string;
+  selection: CatalogSelection;
+  onSelectionChange: (next: CatalogSelection) => void;
+  onRegenerate: (opts: {
+    sceneStyle: SceneStyle;
+    secondShotMode: SecondShotMode;
+    customInstructions: string;
+  }) => void;
+  regenerating: boolean;
+  defaultSceneStyle: SceneStyle;
+  defaultSecondShotMode: SecondShotMode;
+}) {
+  const [viewMode, setViewMode] = useState<"split" | "slider">("split");
+  const [sliderPos, setSliderPos] = useState(50);
+  const [showRegen, setShowRegen] = useState(false);
+  const [sceneStyle, setSceneStyle] = useState<SceneStyle>(defaultSceneStyle);
+  const [secondShotMode, setSecondShotMode] =
+    useState<SecondShotMode>(defaultSecondShotMode);
+  const [extraNote, setExtraNote] = useState("");
+  const [inspectOpen, setInspectOpen] = useState(false);
+
+  const rawSrc = resolvePublicImageSrc(pair.rawUrl, cdnBaseUrl);
+  const aiSrc = pair.aiUrl ? resolvePublicImageSrc(pair.aiUrl, cdnBaseUrl) : null;
+  const qa = pair.validation;
+
+  const renderQaBadge = () => {
+    if (pair.status === "pending") return <Badge variant="outline">Pending</Badge>;
+    if (pair.status === "failed") return <Badge variant="danger">Failed</Badge>;
+    if (!qa || qa.status === "skipped") return <Badge variant="secondary">Generated</Badge>;
+    if (qa.status === "passed") {
+      return (
+        <Badge variant="success">
+          QA Passed{qa.score !== null ? ` · ${qa.score}/100` : ""}
+        </Badge>
+      );
+    }
+    if (qa.status === "flagged") {
+      return (
+        <Badge variant="warning">
+          Flagged{qa.score !== null ? ` · ${qa.score}/100` : ""}
+        </Badge>
+      );
+    }
+    return (
+      <Badge variant="danger">
+        QA Failed{qa.score !== null ? ` · ${qa.score}/100` : ""}
+      </Badge>
+    );
+  };
+
+  const sliderId = `compare-slider-${pair.slotLabel}-${pair.index}`;
+
+  return (
+    <article className="bento-glass overflow-hidden rounded-[26px]">
+      {/* Header */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/65 px-5 py-3.5">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <h4 className="font-display text-[13.5px] font-medium tracking-tight text-foreground">
+              {title}
+            </h4>
+            {renderQaBadge()}
+            {pair.sceneStyleUsed && (
+              <Badge variant="outline" className="text-[10px] font-normal">
+                {pair.sceneStyleUsed === "kerala_heritage"
+                  ? "Kerala Heritage"
+                  : "Neutral Studio"}
+              </Badge>
+            )}
+            {pair.usedShot1Anchor && (
+              <Badge variant="mint" className="text-[10px] font-normal gap-1">
+                <Link2 className="h-2.5 w-2.5" />
+                Same-Model Anchor
+              </Badge>
+            )}
+            {pair.providerId === "mock" && (
+              <Badge variant="secondary" className="text-[10px] font-normal">
+                Mock
+              </Badge>
+            )}
+          </div>
+          <p className="mt-0.5 text-[11.5px] text-muted-foreground">{subtitle}</p>
+        </div>
+
+        <div className="flex items-center gap-1.5">
+          {aiSrc && (
+            <div
+              role="group"
+              aria-label="Comparison view mode"
+              className="inline-flex rounded-full border border-border/75 bg-muted/55 p-0.5"
+            >
+              <button
+                type="button"
+                onClick={() => setViewMode("split")}
+                className={cn(
+                  "flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] transition cursor-pointer",
+                  viewMode === "split"
+                    ? "bg-card text-foreground font-semibold shadow-2xs"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                <Columns2 className="h-3 w-3" />
+                Split
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode("slider")}
+                className={cn(
+                  "flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] transition cursor-pointer",
+                  viewMode === "slider"
+                    ? "bg-card text-foreground font-semibold shadow-2xs"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                <SlidersHorizontal className="h-3 w-3" />
+                Slider
+              </button>
+            </div>
+          )}
+
+          <Button
+            variant="outline"
+            size="sm"
+            className="h-8 rounded-full px-3 text-[11px] gap-1"
+            disabled={regenerating}
+            onClick={() => setShowRegen((v) => !v)}
+          >
+            <RefreshCw className={cn("h-3 w-3", regenerating && "animate-spin")} />
+            Regenerate
+          </Button>
+        </div>
+      </div>
+
+      {/* Inline Regenerate Controls */}
+      {showRegen && (
+        <div className="border-b border-border/60 bg-muted/40 px-5 py-3.5 space-y-2.5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div className="space-y-1">
+              <label className="text-[11px] font-medium text-muted-foreground">
+                Backdrop / Scene
+              </label>
+              <Select
+                value={sceneStyle}
+                onValueChange={(v) => setSceneStyle(v as SceneStyle)}
+              >
+                <SelectTrigger className="h-8.5 text-xs">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="auto">Auto (Hybrid default)</SelectItem>
+                  <SelectItem value="kerala_heritage">Kerala Heritage Interior</SelectItem>
+                  <SelectItem value="neutral_studio">Neutral Studio Cyclorama</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            {pair.index === 1 && (
+              <div className="space-y-1">
+                <label className="text-[11px] font-medium text-muted-foreground">
+                  Shot 2 Angle
+                </label>
+                <Select
+                  value={secondShotMode}
+                  onValueChange={(v) => setSecondShotMode(v as SecondShotMode)}
+                >
+                  <SelectTrigger className="h-8.5 text-xs">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="midshot_detail">3/4 Mid-Shot Detail</SelectItem>
+                    <SelectItem value="back_view">Full-Length Back View</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+            )}
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <Input
+              value={extraNote}
+              onChange={(e) => setExtraNote(e.target.value)}
+              placeholder="Optional art-direction tweak (e.g. brighter zari sheen, relaxed pose)…"
+              className="h-8.5 flex-1 text-xs"
+            />
+            <Button
+              size="sm"
+              className="h-8.5 text-xs"
+              disabled={regenerating}
+              onClick={() => {
+                onRegenerate({
+                  sceneStyle,
+                  secondShotMode,
+                  customInstructions: extraNote.trim(),
+                });
+                setShowRegen(false);
+              }}
+            >
+              {regenerating ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <RefreshCw className="h-3.5 w-3.5" />
+              )}
+              Run Shot {pair.index + 1}
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {/* Visual Compare Canvas */}
+      <div className="p-4">
+        {viewMode === "split" || !aiSrc ? (
+          <div className="grid grid-cols-2 gap-3">
+            <figure className="space-y-1">
+              <div className="bento-photo-mat relative aspect-[3/4] overflow-hidden rounded-[20px] p-1">
+                <div className="relative h-full w-full overflow-hidden rounded-[15px]">
+                  <img
+                    src={rawSrc}
+                    alt={`Raw source ${pair.index + 1}`}
+                    className="h-full w-full object-cover"
+                    loading="lazy"
+                  />
+                  <span className="absolute left-2.5 top-2.5 rounded-full border border-white/15 bg-[#071124]/84 px-2.5 py-0.5 text-[9.5px] font-semibold uppercase tracking-[0.14em] text-white/95 backdrop-blur-md">
+                    Raw
+                  </span>
+                </div>
+              </div>
+            </figure>
+
+            <figure className="space-y-1">
+              {/* Neutral matte photo border preserves true silk/fabric colors during QA */}
+              <div className="bento-photo-mat relative aspect-[3/4] overflow-hidden rounded-[20px] p-1">
+                <div className="relative flex h-full w-full items-center justify-center overflow-hidden rounded-[15px]">
+                  {regenerating ? (
+                    <div className="flex flex-col items-center gap-2 p-4 text-center text-xs text-muted-foreground">
+                      <Loader2 className="h-5 w-5 animate-spin text-[#0b1933] dark:text-[#f1f4f9]" />
+                      <span>Generating Shot {pair.index + 1}…</span>
+                    </div>
+                  ) : aiSrc ? (
+                    <>
+                      <img
+                        src={aiSrc}
+                        alt={`AI generated ${title}`}
+                        className="h-full w-full object-cover"
+                        loading="lazy"
+                      />
+                      <span className="absolute left-2.5 top-2.5 inline-flex items-center gap-1.5 rounded-full border border-[#f1f4f9]/45 bg-[#071124]/90 px-2.5 py-0.5 text-[9.5px] font-semibold uppercase tracking-[0.14em] text-[#f4f6fb] backdrop-blur-md">
+                        <span className="h-1.5 w-1.5 rounded-full bg-[#f4f6fb] shadow-[0_0_6px_rgba(255,255,255,0.9)]" />
+                        AI Studio
+                      </span>
+                    </>
+                  ) : pair.status === "failed" ? (
+                    <div className="flex flex-col items-center gap-1.5 p-4 text-center text-xs text-rose-500 dark:text-rose-300">
+                      <AlertTriangle className="h-5 w-5" />
+                      <span className="font-medium">Generation failed</span>
+                      <span className="text-[11px] opacity-85 line-clamp-4">
+                        {pair.errorMessage || "Click Regenerate to retry."}
+                      </span>
+                    </div>
+                  ) : (
+                    <div className="flex flex-col items-center gap-1.5 p-4 text-center text-xs text-muted-foreground">
+                      <Loader2 className="h-4 w-4 animate-spin opacity-60" />
+                      <span>Waiting for generation…</span>
+                    </div>
+                  )}
+                </div>
+              </div>
+            </figure>
+          </div>
+        ) : (
+          <div className="bento-photo-mat relative mx-auto aspect-[3/4] max-w-[420px] overflow-hidden rounded-[20px] p-1 select-none">
+            <div className="relative h-full w-full overflow-hidden rounded-[15px]">
+              {/* Base layer: AI image */}
+              <img
+                src={aiSrc}
+                alt={`AI generated ${title}`}
+                className="h-full w-full object-cover"
+              />
+              {/* Clipped top layer: RAW image */}
+              <div
+                className="pointer-events-none absolute inset-0 overflow-hidden"
+                style={{ clipPath: `inset(0 ${100 - sliderPos}% 0 0)` }}
+              >
+                <img
+                  src={rawSrc}
+                  alt={`Raw source ${pair.index + 1}`}
+                  className="h-full w-full object-cover"
+                />
+              </div>
+
+              {/* Visual divider handle */}
+              <div
+                className="pointer-events-none absolute inset-y-0 w-[1.5px] bg-gradient-to-b from-[#dce4f2] via-white to-[#b9c8e0] shadow-[0_0_12px_rgba(241,244,249,0.65)]"
+                style={{ left: `${sliderPos}%` }}
+              >
+                <div className="absolute left-1/2 top-1/2 flex h-9 w-9 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-[#f4f6fb]/85 bg-[#071124]/92 text-[#f4f6fb] shadow-[0_6px_20px_rgba(2,6,15,0.65),0_0_14px_rgba(241,244,249,0.4)] backdrop-blur-md">
+                  <SlidersHorizontal className="h-3.5 w-3.5" />
+                </div>
+              </div>
+
+              <span className="pointer-events-none absolute left-2.5 top-2.5 rounded-full border border-white/15 bg-[#071124]/84 px-2.5 py-0.5 text-[9.5px] font-semibold uppercase tracking-[0.14em] text-white/95 backdrop-blur-md">
+                Raw
+              </span>
+              <span className="pointer-events-none absolute right-2.5 top-2.5 inline-flex items-center gap-1.5 rounded-full border border-[#f1f4f9]/45 bg-[#071124]/90 px-2.5 py-0.5 text-[9.5px] font-semibold uppercase tracking-[0.14em] text-[#f4f6fb] backdrop-blur-md">
+                <span className="h-1.5 w-1.5 rounded-full bg-[#f4f6fb] shadow-[0_0_6px_rgba(255,255,255,0.9)]" />
+                AI Studio
+              </span>
+
+              {/* Accessible native range input overlay */}
+              <label htmlFor={sliderId} className="sr-only">
+                Before and after comparison for {title}
+              </label>
+              <input
+                id={sliderId}
+                type="range"
+                min={0}
+                max={100}
+                step={1}
+                value={sliderPos}
+                aria-valuetext={`${sliderPos}% raw image, ${100 - sliderPos}% AI image`}
+                onChange={(e) => setSliderPos(Number(e.target.value))}
+                className="compare-slider absolute inset-0 h-full w-full"
+              />
+            </div>
+          </div>
+        )}
+
+        {/* 7-check QA Breakdown */}
+        {qa && (
+          <div className="mt-3.5 space-y-2">
+            {qa.summary && (
+              <p className="text-[11.5px] leading-relaxed text-muted-foreground">{qa.summary}</p>
+            )}
+            {qa.checks && (
+              <div className="flex flex-wrap gap-1.5">
+                {CHECK_LABELS.map((item) => {
+                  const ok = qa.checks![item.key];
+                  return (
+                    <span
+                      key={item.key}
+                      className={cn(
+                        "inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium",
+                        ok
+                          ? "border-emerald-600/20 bg-emerald-600/8 text-emerald-800 dark:border-emerald-400/20 dark:bg-emerald-400/10 dark:text-emerald-300"
+                          : "border-rose-600/25 bg-rose-600/8 text-rose-800 dark:border-rose-400/25 dark:bg-rose-400/10 dark:text-rose-300",
+                      )}
+                    >
+                      {ok ? <Check className="h-2.5 w-2.5" /> : <X className="h-2.5 w-2.5" />}
+                      {item.label}
+                    </span>
+                  );
+                })}
+              </div>
+            )}
+            {qa.reasons.length > 0 && (
+              <ul className="list-disc pl-4 text-[11px] text-amber-800 dark:text-amber-300 space-y-0.5">
+                {qa.reasons.map((r, i) => (
+                  <li key={i}>{r}</li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
+
+        {/* Catalog Selection Toggle */}
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-border/55 pt-3.5">
+          <span className="text-[10.5px] font-semibold uppercase tracking-[0.12em] text-muted-foreground">
+            Publish selection
+          </span>
+          <div
+            role="radiogroup"
+            aria-label={`Publish selection for ${title}`}
+            className="inline-flex rounded-full border border-border/75 bg-muted/55 p-0.5"
+          >
+            {(
+              [
+                { id: "ai", label: "Use AI", disabled: !aiSrc },
+                { id: "raw", label: "Use Raw", disabled: false },
+                { id: "exclude", label: "Exclude", disabled: false },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                role="radio"
+                aria-checked={selection === opt.id}
+                disabled={opt.disabled}
+                onClick={() => onSelectionChange(opt.id)}
+                className={cn(
+                  "rounded-full px-3 py-1 text-[11px] transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed",
+                  selection === opt.id
+                    ? "bg-primary text-primary-foreground font-semibold shadow-2xs"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Collapsible Technical Inspector */}
+        {(pair.promptUsed || pair.modelId || pair.attemptLogs.length > 0) && (
+          <Collapsible open={inspectOpen} onOpenChange={setInspectOpen} className="mt-2.5">
+            <CollapsibleTrigger className="flex w-full items-center justify-between rounded-xl px-2.5 py-1.5 text-[11px] text-muted-foreground transition hover:bg-muted/50 hover:text-foreground cursor-pointer">
+              <span className="font-mono text-[10.5px]">
+                Inspector · {pair.modelId || "—"} · {formatDurationMs(pair.durationMs)}
+                {qa?.dimensions ? ` · ${qa.dimensions.width}×${qa.dimensions.height}` : ""}
+              </span>
+              <ChevronDown
+                className={cn(
+                  "h-3.5 w-3.5 transition-transform",
+                  inspectOpen && "rotate-180",
+                )}
+              />
+            </CollapsibleTrigger>
+            <CollapsibleContent className="bento-inset mt-2 space-y-2 rounded-2xl p-3.5 text-[11px]">
+              {pair.modelNotes && (
+                <p className="text-muted-foreground">
+                  <strong className="text-foreground">Model note:</strong> {pair.modelNotes}
+                </p>
+              )}
+              {pair.promptUsed && (
+                <div>
+                  <p className="font-semibold text-foreground mb-1">Prompt</p>
+                  <pre className="max-h-40 overflow-auto whitespace-pre-wrap rounded-lg bg-background/80 p-2 font-mono text-[10px] leading-relaxed border border-border/50">
+                    {pair.promptUsed}
+                  </pre>
+                </div>
+              )}
+              {pair.attemptLogs.length > 0 && (
+                <div>
+                  <p className="font-semibold text-foreground mb-1">
+                    Retry attempts ({pair.attempts})
+                  </p>
+                  <ul className="space-y-1 font-mono text-[10px] text-muted-foreground">
+                    {pair.attemptLogs.map((l) => (
+                      <li key={l.attempt}>
+                        #{l.attempt} [{l.statusCode ?? "err"}] {l.durationMs}ms — {l.error}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </CollapsibleContent>
+          </Collapsible>
+        )}
+      </div>
+    </article>
+  );
+}

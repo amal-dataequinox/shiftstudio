@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none" role="img" aria-label="ShiftStudio Emblem">
+  <defs>
+    <radialGradient id="glow" cx="85%" cy="12%" r="85%">
+      <stop offset="0%" stop-color="#F6F8FC" stop-opacity="0.42"/>
+      <stop offset="45%" stop-color="#355B9C" stop-opacity="0.26"/>
+      <stop offset="100%" stop-color="#050A14" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="bg" x1="8" y1="4" x2="56" y2="60" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#14294F"/>
+      <stop offset="55%" stop-color="#0A162C"/>
+      <stop offset="100%" stop-color="#050B16"/>
+    </linearGradient>
+    <linearGradient id="pearl" x1="18" y1="22" x2="48" y2="42" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="52%" stop-color="#E7ECF5"/>
+      <stop offset="100%" stop-color="#BAC7DE"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="64" y1="0" x2="0" y2="64" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F8FAFD" stop-opacity="0.72"/>
+      <stop offset="42%" stop-color="#CBD6E8" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.1"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="18" fill="url(#bg)"/>
+  <rect width="64" height="64" rx="18" fill="url(#glow)"/>
+  <rect x="1.25" y="1.25" width="61.5" height="61.5" rx="16.75" stroke="url(#rim)" stroke-width="1.4"/>
+  <path d="M21 24C21 19.5817 24.5817 16 29 16H39C41.7614 16 44 18.2386 44 21C44 23.7614 41.7614 26 39 26H31" stroke="#F4F6FB" stroke-width="3.7" stroke-linecap="round"/>
+  <path d="M43 40C43 44.4183 39.4183 48 35 48H25C22.2386 48 20 45.7614 20 43C20 40.2386 22.2386 38 25 38H33" stroke="#F4F6FB" stroke-width="3.7" stroke-linecap="round"/>
+  <path d="M22.5 32H38.5" stroke="url(#pearl)" stroke-width="3.8" stroke-linecap="round"/>
+  <path d="M44 28.4L47.6 32L44 35.6L40.4 32L44 28.4Z" fill="url(#pearl)"/>
+</svg>
