@@ -292,6 +292,7 @@ export async function initManualJobStep(params: {
   title: string;
   productCategory: string;
   description?: string;
+  audioUrl?: string | null;
   rawImageUrls: string[];
   garmentAttributes?: string[];
   price?: number | null;
@@ -427,7 +428,7 @@ export async function initManualJobStep(params: {
       deqxCategoryName: params.productCategory.trim(),
       parsedPrice,
       parsedQuantity,
-      audioUrl: null,
+      audioUrl: params.audioUrl?.trim() || null,
       customInstructions: params.customInstructions?.trim() || null,
       postDeqxInternalNote: Boolean(params.postDeqxInternalNote),
       existingDeqxNoteDetected: false,

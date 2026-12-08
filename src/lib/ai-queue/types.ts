@@ -529,17 +529,176 @@ export const IngestPresignRequestSchema = z.object({
   expiresInSeconds: z.number().int().min(60).max(1800).optional().default(600),
 });
 
+const UNRESOLVED_TEMPLATE_RE = /^\{\{[\s\S]+\}\}$/;
+const EMPTY_TOKEN_RE = /^(null|undefined|none|n\/a|nil)$/i;
+
+/**
+ * Normalizes optional string fields coming from workflow engines (e.g. DEQX node templates),
+ * treating blank strings, literal `"null"`/`"undefined"`, and unreplaced `{{ ... }}` tokens as absent.
+ */
+export function cleanIngestOptionalText(
+  val: unknown,
+  opts?: { treatNoneAsEmpty?: boolean },
+): string | undefined {
+  if (val === null || val === undefined) return undefined;
+  const raw = typeof val === "string" ? val.trim() : typeof val === "number" ? String(val) : "";
+  if (!raw) return undefined;
+  if (UNRESOLVED_TEMPLATE_RE.test(raw)) return undefined;
+  if (opts?.treatNoneAsEmpty ? EMPTY_TOKEN_RE.test(raw) : /^(null|undefined)$/i.test(raw)) {
+    return undefined;
+  }
+  return raw;
+}
+
+export function parseFlexiblePrice(val: unknown): number | null | undefined {
+  if (val === undefined) return undefined;
+  if (val === null) return null;
+  if (typeof val === "number") return Number.isFinite(val) ? val : null;
+  if (typeof val === "string") {
+    const clean = cleanIngestOptionalText(val, { treatNoneAsEmpty: true });
+    if (!clean) return null;
+    const stripped = clean
+      .replace(/₹|rs\.?|inr|\/-/gi, " ")
+      .replace(/,/g, "")
+      .trim();
+    const match = stripped.match(/-?\d+(?:\.\d+)?/);
+    if (!match) return null;
+    const n = Number(match[0]);
+    return Number.isFinite(n) ? n : null;
+  }
+  return val as number;
+}
+
+export function parseFlexibleQuantity(val: unknown): number | null | undefined {
+  if (val === undefined) return undefined;
+  if (val === null) return null;
+  if (typeof val === "number") return Number.isFinite(val) ? Math.trunc(val) : 1;
+  if (typeof val === "string") {
+    const clean = cleanIngestOptionalText(val, { treatNoneAsEmpty: true });
+    if (!clean) return 1;
+    const match = clean.replace(/,/g, "").match(/-?\d+/);
+    if (!match) return 1;
+    const n = Number.parseInt(match[0], 10);
+    return Number.isFinite(n) ? n : 1;
+  }
+  return val as number;
+}
+
+export function normalizeIngestUrlList(val: unknown): string[] {
+  const arr = Array.isArray(val) ? val : typeof val === "string" ? [val] : [];
+  const out: string[] = [];
+  for (const item of arr) {
+    const clean = cleanIngestOptionalText(item, { treatNoneAsEmpty: true });
+    if (!clean || /\{\{[^}]+\}\}/.test(clean)) continue;
+    if (!out.includes(clean)) out.push(clean);
+  }
+  return out;
+}
+
+/**
+ * Normalizes both canonical ShiftStudio keys and DEQX workflow node field aliases
+ * (`product_name`, `text_description`, `audio_description`, `cover_image`, `image_2`..`image_4`).
+ */
+export function normalizeIngestTicketBody(
+  raw: Record<string, unknown>,
+  headerIdemKey?: string,
+): Record<string, unknown> {
+  const imagesObj =
+    raw.images && typeof raw.images === "object" && !Array.isArray(raw.images)
+      ? (raw.images as Record<string, unknown>)
+      : null;
+
+  const namedImageUrls = normalizeIngestUrlList([
+    raw.coverImage,
+    raw.cover_image,
+    imagesObj?.cover,
+    imagesObj?.coverImage,
+    imagesObj?.cover_image,
+    raw.image2,
+    raw.image_2,
+    imagesObj?.image2,
+    imagesObj?.image_2,
+    raw.image3,
+    raw.image_3,
+    imagesObj?.image3,
+    imagesObj?.image_3,
+    raw.image4,
+    raw.image_4,
+    imagesObj?.image4,
+    imagesObj?.image_4,
+  ]);
+
+  const combinedRawImageUrls = normalizeIngestUrlList([
+    ...(Array.isArray(raw.rawImageUrls) ? raw.rawImageUrls : []),
+    ...(Array.isArray(raw.raw_image_urls) ? raw.raw_image_urls : []),
+    ...namedImageUrls,
+  ]).slice(0, 4);
+
+  const pickText = (...candidates: unknown[]) => {
+    for (const c of candidates) {
+      const cleaned = cleanIngestOptionalText(c);
+      if (cleaned !== undefined) return cleaned;
+    }
+    return undefined;
+  };
+
+  const pickUrl = (...candidates: unknown[]) => {
+    for (const c of candidates) {
+      const cleaned = cleanIngestOptionalText(c, { treatNoneAsEmpty: true });
+      if (cleaned !== undefined && !/\{\{[^}]+\}\}/.test(cleaned)) return cleaned;
+    }
+    return undefined;
+  };
+
+  const rawIdem = pickText(raw.idempotencyKey, raw.idempotency_key, headerIdemKey);
+  const safeIdem = rawIdem && !/\{\{[^}]+\}\}/.test(rawIdem) ? rawIdem : undefined;
+
+  return {
+    ...raw,
+    ticketId: pickText(raw.ticketId, raw.ticket_id, raw.ticket_number),
+    deqxTicketUuid: pickText(raw.deqxTicketUuid, raw.deqx_ticket_uuid) ?? null,
+    deqxTicketStatus:
+      pickText(raw.deqxTicketStatus, raw.deqx_ticket_status, raw.status) ?? "new",
+    idempotencyKey: safeIdem,
+    title: pickText(raw.title, raw.productName, raw.product_name, raw.subject) ?? "",
+    productCategory:
+      pickText(raw.productCategory, raw.product_category, raw.category) ?? "",
+    description:
+      pickText(raw.description, raw.textDescription, raw.text_description) ?? "",
+    audioUrl:
+      pickUrl(
+        raw.audioUrl,
+        raw.audio_url,
+        raw.audioDescriptionUrl,
+        raw.audio_description_url,
+        raw.audio_description,
+      ) ?? null,
+    callbackUrl: pickUrl(raw.callbackUrl, raw.callback_url) ?? null,
+    customInstructions: pickText(raw.customInstructions, raw.custom_instructions),
+    storageKeys: normalizeIngestUrlList(raw.storageKeys ?? raw.storage_keys).slice(0, 4),
+    uploadedRefs: normalizeIngestUrlList(raw.uploadedRefs ?? raw.uploaded_refs).slice(0, 4),
+    rawImageUrls: combinedRawImageUrls,
+  };
+}
+
 export const IngestTicketMetadataSchema = z.object({
   ticketId: z.string().trim().max(80).optional(),
   deqxTicketUuid: z.string().trim().max(120).nullable().optional(),
   deqxTicketStatus: z.string().trim().max(40).optional().default("new"),
   idempotencyKey: z.string().trim().min(1).max(160).optional(),
   title: z.string().trim().min(2, "Product title is required").max(200),
-  productCategory: z.string().trim().min(1, "Category is required").max(120),
+  productCategory: z.string().trim().max(120).optional().default(""),
   description: z.string().trim().max(12000).optional().default(""),
+  audioUrl: z.string().trim().max(2000).nullable().optional().default(null),
   garmentAttributes: z.array(z.string().trim().min(1).max(200)).max(24).optional().default([]),
-  price: z.number().min(0).nullable().optional().default(null),
-  quantity: z.number().int().min(0).nullable().optional().default(1),
+  price: z.preprocess(
+    parseFlexiblePrice,
+    z.number().min(0).nullable().optional().default(null),
+  ),
+  quantity: z.preprocess(
+    parseFlexibleQuantity,
+    z.number().int().min(0).nullable().optional().default(1),
+  ),
   sceneStyle: z.enum(SCENE_STYLES).optional().default("auto"),
   secondShotMode: z.enum(SECOND_SHOT_MODES).optional().default("midshot_detail"),
   customInstructions: z.string().trim().max(1000).optional(),
@@ -556,9 +715,18 @@ export const IngestTicketMetadataSchema = z.object({
 });
 
 export const IngestTicketJsonSchema = IngestTicketMetadataSchema.extend({
-  storageKeys: z.array(z.string().trim().min(1).max(500)).max(4).optional().default([]),
-  uploadedRefs: z.array(z.string().trim().min(1).max(500)).max(4).optional().default([]),
-  rawImageUrls: z.array(z.string().trim().min(1).max(2000)).max(4).optional().default([]),
+  storageKeys: z
+    .preprocess(normalizeIngestUrlList, z.array(z.string().min(1).max(500)).max(4))
+    .optional()
+    .default([]),
+  uploadedRefs: z
+    .preprocess(normalizeIngestUrlList, z.array(z.string().min(1).max(500)).max(4))
+    .optional()
+    .default([]),
+  rawImageUrls: z
+    .preprocess(normalizeIngestUrlList, z.array(z.string().min(1).max(2000)).max(4))
+    .optional()
+    .default([]),
 });
 
 export const IngestStepBodySchema = z.object({

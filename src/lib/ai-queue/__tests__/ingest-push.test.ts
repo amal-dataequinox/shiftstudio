@@ -21,7 +21,12 @@ import {
   patchPendingProductFields,
   upsertPendingProduct,
 } from "../store.server";
-import type { CatalogProductDraft, PendingProductRecord } from "../types";
+import {
+  IngestTicketJsonSchema,
+  normalizeIngestTicketBody,
+  type CatalogProductDraft,
+  type PendingProductRecord,
+} from "../types";
 import { isManagedStorageKey } from "../url-safety.server";
 
 function makeFtypBytes(majorBrand: string, compatBrand?: string): Uint8Array {
@@ -422,5 +427,58 @@ describe("DEQX 3-Step Push API — Atomic Patch, Single-Flight Claim & v2.0 Payl
     } finally {
       await deletePendingProductByTicketId(ticketId);
     }
+  });
+
+  it("normalizes DEQX workflow node templates, string prices/quantities, audioUrl, and drops empty image slots", () => {
+    const normalized = normalizeIngestTicketBody(
+      {
+        product_name: "Handloom Kasavu Set Saree",
+        text_description: "Cream tissue saree with antique gold zari border.",
+        price: "₹3,499/-",
+        quantity: "5 pcs",
+        audio_description: "https://cdn.deqx.in/audio/note-1042.ogg",
+        cover_image: "https://cdn.deqx.in/img/cover.jpg",
+        image_2: "https://cdn.deqx.in/img/img2.jpg",
+        image_3: "{{ nodes.image_3.url }}",
+        image_4: "",
+      },
+      "deqx-{{ ticket.id }}",
+    );
+    const parsed = IngestTicketJsonSchema.parse(normalized);
+    assert.equal(parsed.title, "Handloom Kasavu Set Saree");
+    assert.equal(parsed.description, "Cream tissue saree with antique gold zari border.");
+    assert.equal(parsed.productCategory, "");
+    assert.equal(parsed.price, 3499);
+    assert.equal(parsed.quantity, 5);
+    assert.equal(parsed.audioUrl, "https://cdn.deqx.in/audio/note-1042.ogg");
+    assert.deepEqual(parsed.rawImageUrls, [
+      "https://cdn.deqx.in/img/cover.jpg",
+      "https://cdn.deqx.in/img/img2.jpg",
+    ]);
+    assert.equal(parsed.idempotencyKey, undefined);
+
+    const blankNums = IngestTicketJsonSchema.parse(
+      normalizeIngestTicketBody({
+        title: "Cotton Mundu",
+        price: "{{ nodes.price.text }}",
+        quantity: "",
+        audioUrl: "{{ nodes.audio_description.url }}",
+        rawImageUrls: ["https://cdn.deqx.in/img/cover.jpg", "", null, "{{ nodes.image_4.url }}"],
+      }),
+    );
+    assert.equal(blankNums.price, null);
+    assert.equal(blankNums.quantity, 1);
+    assert.equal(blankNums.audioUrl, null);
+    assert.deepEqual(blankNums.rawImageUrls, ["https://cdn.deqx.in/img/cover.jpg"]);
+
+    assert.throws(() =>
+      IngestTicketJsonSchema.parse(
+        normalizeIngestTicketBody({
+          title: "Invalid Negative Price",
+          price: "-250",
+          rawImageUrls: ["https://cdn.deqx.in/img/cover.jpg"],
+        }),
+      ),
+    );
   });
 });

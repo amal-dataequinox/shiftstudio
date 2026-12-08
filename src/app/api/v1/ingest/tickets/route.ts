@@ -1,6 +1,9 @@
 import crypto from "node:crypto";
 import { after, NextResponse } from "next/server";
-import { isNewTicketStatus } from "@/lib/ai-queue/deqx.server";
+import {
+  inferCategoryFromTicketText,
+  isNewTicketStatus,
+} from "@/lib/ai-queue/deqx.server";
 import {
   computeIngestProgress,
   dispatchIngestTicket,
@@ -20,6 +23,7 @@ import {
 import {
   IngestTicketJsonSchema,
   IngestTicketMetadataSchema,
+  normalizeIngestTicketBody,
   type IngestMeta,
   type IngestUploadMode,
 } from "@/lib/ai-queue/types";
@@ -75,18 +79,26 @@ function validateOptionalCallbackUrl(rawUrl: string | null | undefined): string 
   return clean;
 }
 
+function validateOptionalAudioUrl(rawUrl: string | null | undefined): string | null {
+  const clean = rawUrl?.trim();
+  if (!clean) return null;
+  try {
+    const parsed = new URL(clean);
+    if (parsed.protocol !== "https:") {
+      return null;
+    }
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
 function parseBoolField(val: FormDataEntryValue | null): boolean | undefined {
   if (typeof val !== "string") return undefined;
   const clean = val.trim().toLowerCase();
   if (clean === "true" || clean === "1" || clean === "yes") return true;
   if (clean === "false" || clean === "0" || clean === "no") return false;
   return undefined;
-}
-
-function parseNumField(val: FormDataEntryValue | null): number | null | undefined {
-  if (typeof val !== "string" || !val.trim()) return undefined;
-  const n = Number(val.trim());
-  return Number.isFinite(n) ? n : undefined;
 }
 
 function parseStringArrayField(val: FormDataEntryValue | null): string[] | undefined {
@@ -121,7 +133,7 @@ function buildTicketResponseUrls(ticketId: string) {
  * Supports all 3 upload modes:
  *  - Mode A (`application/json` with `storageKeys` / `uploadedRefs` from `POST /api/v1/ingest/presign`)
  *  - Mode B (`multipart/form-data` with 1–4 `files` + JSON `payload` or flat form fields)
- *  - Mode C (`application/json` with `rawImageUrls`, automatically mirrored into ShiftStudio storage by default)
+ *  - Mode C (`application/json` with `rawImageUrls` or `cover_image`/`image_2`..`image_4`, auto-mirrored by default)
  *
  * Always commits a durable `QUEUED` record BEFORE dispatching async AI processing and returns `202 Accepted`.
  * Duplicate submissions (`Idempotency-Key` header, `ticketId`, or `deqxTicketUuid`) return `200 OK` (`duplicate: true`).
@@ -150,9 +162,21 @@ export async function POST(request: Request) {
       const form = await request.formData();
       const rawFiles = form.getAll("files");
       const singleFile = form.get("file");
-      multipartFiles = [...rawFiles, ...(singleFile ? [singleFile] : [])].filter(
-        (f): f is File => f instanceof File,
-      );
+      const namedSlotFiles = [
+        form.get("cover_image"),
+        form.get("coverImage"),
+        form.get("image_2"),
+        form.get("image2"),
+        form.get("image_3"),
+        form.get("image3"),
+        form.get("image_4"),
+        form.get("image4"),
+      ].filter((f): f is File => f instanceof File && f.size > 0);
+      multipartFiles = [
+        ...rawFiles,
+        ...(singleFile ? [singleFile] : []),
+        ...namedSlotFiles,
+      ].filter((f): f is File => f instanceof File);
 
       const payloadEntry = form.get("payload");
       let baseObj: Record<string, unknown> = {};
@@ -185,37 +209,61 @@ export async function POST(request: Request) {
         }
       }
 
-      metadata = IngestTicketMetadataSchema.parse({
-        ...baseObj,
-        ticketId: str("ticketId") ?? str("ticket_number") ?? baseObj.ticketId,
-        deqxTicketUuid:
-          str("deqxTicketUuid") ?? str("deqx_ticket_uuid") ?? baseObj.deqxTicketUuid,
-        deqxTicketStatus: str("deqxTicketStatus") ?? str("status") ?? baseObj.deqxTicketStatus,
-        idempotencyKey: str("idempotencyKey") ?? baseObj.idempotencyKey ?? headerIdemKey,
-        title: str("title") ?? str("subject") ?? baseObj.title,
-        productCategory:
-          str("productCategory") ?? str("category") ?? baseObj.productCategory,
-        description: str("description") ?? baseObj.description,
-        garmentAttributes:
-          parseStringArrayField(form.get("garmentAttributes")) ??
-          baseObj.garmentAttributes,
-        price: parseNumField(form.get("price")) ?? baseObj.price,
-        quantity: parseNumField(form.get("quantity")) ?? baseObj.quantity,
-        sceneStyle: str("sceneStyle") ?? baseObj.sceneStyle,
-        secondShotMode: str("secondShotMode") ?? baseObj.secondShotMode,
-        customInstructions: str("customInstructions") ?? baseObj.customInstructions,
-        postDeqxInternalNote:
-          parseBoolField(form.get("postDeqxInternalNote")) ??
-          baseObj.postDeqxInternalNote,
-        autoProcess: parseBoolField(form.get("autoProcess")) ?? baseObj.autoProcess,
-        autoPublish: str("autoPublish") ?? baseObj.autoPublish,
-        callbackUrl: str("callbackUrl") ?? baseObj.callbackUrl,
-        mirrorUrls: parseBoolField(form.get("mirrorUrls")) ?? baseObj.mirrorUrls,
-        forceReimport:
-          parseBoolField(form.get("forceReimport")) ?? baseObj.forceReimport,
-        providerOverride: str("providerOverride") ?? baseObj.providerOverride,
-        externalMetadata,
-      });
+      const normalizedMultipart = normalizeIngestTicketBody(
+        {
+          ...baseObj,
+          ticketId: str("ticketId") ?? str("ticket_id") ?? str("ticket_number") ?? baseObj.ticketId,
+          deqxTicketUuid:
+            str("deqxTicketUuid") ?? str("deqx_ticket_uuid") ?? baseObj.deqxTicketUuid,
+          deqxTicketStatus:
+            str("deqxTicketStatus") ?? str("deqx_ticket_status") ?? str("status") ?? baseObj.deqxTicketStatus,
+          idempotencyKey: str("idempotencyKey") ?? str("idempotency_key") ?? baseObj.idempotencyKey,
+          title:
+            str("title") ??
+            str("productName") ??
+            str("product_name") ??
+            str("subject") ??
+            baseObj.title,
+          productCategory:
+            str("productCategory") ??
+            str("product_category") ??
+            str("category") ??
+            baseObj.productCategory,
+          description:
+            str("description") ??
+            str("textDescription") ??
+            str("text_description") ??
+            baseObj.description,
+          audioUrl:
+            str("audioUrl") ??
+            str("audio_url") ??
+            str("audioDescriptionUrl") ??
+            str("audio_description_url") ??
+            str("audio_description") ??
+            baseObj.audioUrl,
+          garmentAttributes:
+            parseStringArrayField(form.get("garmentAttributes")) ??
+            baseObj.garmentAttributes,
+          price: str("price") ?? baseObj.price,
+          quantity: str("quantity") ?? baseObj.quantity,
+          sceneStyle: str("sceneStyle") ?? baseObj.sceneStyle,
+          secondShotMode: str("secondShotMode") ?? baseObj.secondShotMode,
+          customInstructions: str("customInstructions") ?? baseObj.customInstructions,
+          postDeqxInternalNote:
+            parseBoolField(form.get("postDeqxInternalNote")) ??
+            baseObj.postDeqxInternalNote,
+          autoProcess: parseBoolField(form.get("autoProcess")) ?? baseObj.autoProcess,
+          autoPublish: str("autoPublish") ?? baseObj.autoPublish,
+          callbackUrl: str("callbackUrl") ?? baseObj.callbackUrl,
+          mirrorUrls: parseBoolField(form.get("mirrorUrls")) ?? baseObj.mirrorUrls,
+          forceReimport:
+            parseBoolField(form.get("forceReimport")) ?? baseObj.forceReimport,
+          providerOverride: str("providerOverride") ?? baseObj.providerOverride,
+          externalMetadata,
+        },
+        headerIdemKey,
+      );
+      metadata = IngestTicketMetadataSchema.parse(normalizedMultipart);
 
       if (multipartFiles.length === 0) {
         return NextResponse.json(
@@ -232,10 +280,15 @@ export async function POST(request: Request) {
       uploadMode = "multipart";
     } else {
       const body = await request.json();
-      const parsed = IngestTicketJsonSchema.parse({
-        ...body,
-        idempotencyKey: body?.idempotencyKey ?? headerIdemKey,
-      });
+      if (!body || typeof body !== "object" || Array.isArray(body)) {
+        return NextResponse.json(
+          { error: "Request body must be a JSON object." },
+          { status: 400 },
+        );
+      }
+      const parsed = IngestTicketJsonSchema.parse(
+        normalizeIngestTicketBody(body as Record<string, unknown>, headerIdemKey),
+      );
       metadata = parsed;
       storageKeys = Array.from(
         new Set([...parsed.storageKeys, ...parsed.uploadedRefs].map((s) => s.trim()).filter(Boolean)),
@@ -248,7 +301,7 @@ export async function POST(request: Request) {
         return NextResponse.json(
           {
             error:
-              "Provide 1–4 `storageKeys` (from POST /api/v1/ingest/presign), `rawImageUrls` (https://), or upload via multipart/form-data.",
+              "Provide 1–4 `storageKeys` (from POST /api/v1/ingest/presign), `rawImageUrls` (or `cover_image`/`image_2`..`image_4` https:// URLs), or upload via multipart/form-data.",
           },
           { status: 400 },
         );
@@ -277,7 +330,8 @@ export async function POST(request: Request) {
     }
 
     const validatedCallbackUrl = validateOptionalCallbackUrl(metadata.callbackUrl);
-    const idempotencyKey = (metadata.idempotencyKey ?? headerIdemKey)?.trim() || null;
+    const validatedAudioUrl = validateOptionalAudioUrl(metadata.audioUrl);
+    const idempotencyKey = metadata.idempotencyKey?.trim() || null;
 
     // Early duplicate check BEFORE saving multipart bytes or mirroring remote URLs
     if (!metadata.forceReimport) {
@@ -379,6 +433,10 @@ export async function POST(request: Request) {
       }
     }
 
+    const resolvedCategory =
+      metadata.productCategory.trim() ||
+      inferCategoryFromTicketText(metadata.title, metadata.description, null);
+
     const nowIso = new Date().toISOString();
     const ingestMeta: IngestMeta = {
       channel: "deqx_push_api",
@@ -404,8 +462,9 @@ export async function POST(request: Request) {
       deqxTicketUuid: metadata.deqxTicketUuid ?? null,
       deqxTicketStatus: metadata.deqxTicketStatus || "new",
       title: metadata.title,
-      productCategory: metadata.productCategory,
+      productCategory: resolvedCategory,
       description: metadata.description,
+      audioUrl: validatedAudioUrl,
       rawImageUrls: resolvedRefs,
       garmentAttributes: metadata.garmentAttributes,
       price: metadata.price,
