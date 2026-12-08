@@ -20,6 +20,7 @@ import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { PageHeader } from "@/components/admin/PageHeader";
 import { StatCard } from "@/components/admin/StatCard";
+import { BackdropPresetSelect } from "@/components/admin/ai-queue/BackdropPresetSelect";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -37,7 +38,9 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
+import { mapBackdropPresetToLegacySceneStyle } from "@/lib/ai-queue/backdrop-presets";
 import type {
+  BackdropPresetId,
   BatchRunRecord,
   SceneStyle,
   SecondShotMode,
@@ -70,6 +73,7 @@ interface AutomationsResponse {
     times: [string, string];
     maxTicketsPerRun: number;
     sceneStyle: SceneStyle;
+    backdropPreset?: BackdropPresetId;
     secondShotMode: SecondShotMode;
     postDeqxNote: boolean;
     customInstructions: string;
@@ -105,7 +109,7 @@ export default function AutomationsPage() {
   const [time1, setTime1] = useState("09:00");
   const [time2, setTime2] = useState("21:00");
   const [maxTickets, setMaxTickets] = useState(10);
-  const [sceneStyle, setSceneStyle] = useState<SceneStyle>("auto");
+  const [backdropPreset, setBackdropPreset] = useState<BackdropPresetId>("auto");
   const [secondShotMode, setSecondShotMode] =
     useState<SecondShotMode>("midshot_detail");
   const [postDeqxNote, setPostDeqxNote] = useState(true);
@@ -119,7 +123,10 @@ export default function AutomationsPage() {
     setTime1(s.times[0]);
     setTime2(s.times[1]);
     setMaxTickets(s.maxTicketsPerRun);
-    setSceneStyle(s.sceneStyle);
+    setBackdropPreset(
+      s.backdropPreset ??
+        (s.sceneStyle === "neutral_studio" ? "neutral_studio" : "auto"),
+    );
     setSecondShotMode(s.secondShotMode);
     setPostDeqxNote(s.postDeqxNote);
   }, [autoQ.data]);
@@ -157,7 +164,8 @@ export default function AutomationsPage() {
             batchTimezone: timezone,
             batchTimes: [time1, time2],
             batchMaxTicketsPerRun: Math.max(1, Math.min(50, maxTickets)),
-            batchSceneStyle: sceneStyle,
+            batchSceneStyle: mapBackdropPresetToLegacySceneStyle(backdropPreset, "auto"),
+            defaultBackdropPreset: backdropPreset,
             batchSecondShotMode: secondShotMode,
             batchPostDeqxNote: postDeqxNote,
           },
@@ -171,6 +179,7 @@ export default function AutomationsPage() {
       );
       qc.invalidateQueries({ queryKey: ["admin", "automations"] });
       qc.invalidateQueries({ queryKey: ["admin", "dashboard"] });
+      qc.invalidateQueries({ queryKey: ["admin", "settings"] });
       qc.invalidateQueries({ queryKey: ["ai-queue", "diagnostics"] });
     },
     onError: (err: Error) => toast.error(err.message),
@@ -183,7 +192,8 @@ export default function AutomationsPage() {
         json: {
           dryRun,
           maxTickets,
-          sceneStyle,
+          sceneStyle: mapBackdropPresetToLegacySceneStyle(backdropPreset, "auto"),
+          backdropPreset,
           secondShotMode,
           postDeqxInternalNote: postDeqxNote,
         },
@@ -451,20 +461,12 @@ export default function AutomationsPage() {
           </div>
 
           <div className="space-y-1.5">
-            <Label htmlFor="batch-scene">Default Backdrop</Label>
-            <Select
-              value={sceneStyle}
-              onValueChange={(v) => setSceneStyle(v as SceneStyle)}
-            >
-              <SelectTrigger id="batch-scene" className="text-xs">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="auto">Auto (Hybrid default)</SelectItem>
-                <SelectItem value="kerala_heritage">Kerala Heritage</SelectItem>
-                <SelectItem value="neutral_studio">Neutral Studio</SelectItem>
-              </SelectContent>
-            </Select>
+            <Label htmlFor="batch-scene">Default Editorial Backdrop</Label>
+            <BackdropPresetSelect
+              id="batch-scene"
+              value={backdropPreset}
+              onValueChange={setBackdropPreset}
+            />
           </div>
 
           <div className="space-y-1.5">

@@ -11,6 +11,7 @@ import {
 import { initDeqxTicketStep, runFullTicketPipeline } from "./steps.server";
 import { getImportedTicketLookup } from "./store.server";
 import type {
+  BackdropPresetId,
   BatchRunItemOutcome,
   BatchRunRecord,
   SceneStyle,
@@ -226,6 +227,7 @@ export async function runDeqxNewBatch(params: {
   dryRun?: boolean;
   maxTickets?: number;
   sceneStyle?: SceneStyle;
+  backdropPreset?: BackdropPresetId;
   secondShotMode?: SecondShotMode;
   postDeqxInternalNote?: boolean;
   customInstructions?: string;
@@ -262,6 +264,7 @@ export async function runDeqxNewBatch(params: {
     Math.min(50, params.maxTickets ?? runtime.config.batchMaxTicketsPerRun),
   );
   const sceneStyle = params.sceneStyle ?? runtime.config.batchSceneStyle;
+  const backdropPreset = params.backdropPreset ?? runtime.config.defaultBackdropPreset;
   const secondShotMode = params.secondShotMode ?? runtime.config.batchSecondShotMode;
   const postDeqxNote =
     params.postDeqxInternalNote ?? runtime.config.batchPostDeqxNote;
@@ -362,6 +365,7 @@ export async function runDeqxNewBatch(params: {
         const initRes = await initDeqxTicketStep({
           ticketRef: ticket.id,
           sceneStyle,
+          backdropPreset,
           secondShotMode,
           customInstructions: customInstructions || undefined,
           postDeqxInternalNote: postDeqxNote,
@@ -390,6 +394,7 @@ export async function runDeqxNewBatch(params: {
         const finalized = await runFullTicketPipeline({
           ticketId: initRes.record.ticketId,
           sceneStyle,
+          backdropPreset,
           secondShotMode,
           customInstructions: customInstructions || undefined,
         });

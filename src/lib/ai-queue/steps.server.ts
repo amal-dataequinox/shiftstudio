@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import { getResolvedStudioRuntime } from "@/lib/settings.server";
 import { resolveFetchableMediaRef, saveMediaBytes } from "@/lib/storage/media";
 import { dispatchLifecycleWebhook, dispatchOutboundWebhook } from "@/lib/webhooks.server";
+import { mapBackdropPresetToLegacySceneStyle } from "./backdrop-presets";
 import { extractSizeProfile, selectCategoryProfile } from "./category-router";
 import {
   buildImportedInternalNote,
@@ -13,6 +14,7 @@ import {
   type DeqxInternalNoteResult,
 } from "./deqx.server";
 import {
+  analyzeRawGarmentVisualLock,
   generateCatalogImage,
   generateProductDraft,
   validateGeneratedCatalogImage,
@@ -31,10 +33,14 @@ import {
 } from "./store.server";
 import {
   buildValidationSummary,
+  type BackdropPresetId,
   type ErrorDetailEntry,
+  type GarmentVisualLock,
   type ImageComparisonPair,
   type IngestMeta,
+  type PairValidationResult,
   type PendingProductRecord,
+  type ResolvedBackdropPresetId,
   type ResolvedSceneStyle,
   type SceneStyle,
   type SecondShotMode,
@@ -53,8 +59,16 @@ export function buildInitialComparisonPairs(params: {
   modelId: string;
   providerId: "gemini" | "mock";
   resolvedSceneStyle: ResolvedSceneStyle;
+  resolvedBackdropPreset?: ResolvedBackdropPresetId;
 }): ImageComparisonPair[] {
-  const { rawImageUrls, secondShotMode, modelId, providerId, resolvedSceneStyle } = params;
+  const {
+    rawImageUrls,
+    secondShotMode,
+    modelId,
+    providerId,
+    resolvedSceneStyle,
+    resolvedBackdropPreset,
+  } = params;
   const shot1Raw = rawImageUrls[0];
   const shot2Raw = rawImageUrls[1] ?? rawImageUrls[0];
   const shot2Angle: ShotAngle = secondShotMode === "back_view" ? "back" : "midshot_detail";
@@ -75,6 +89,9 @@ export function buildInitialComparisonPairs(params: {
     providerId,
     modelId,
     sceneStyleUsed: resolvedSceneStyle,
+    backdropPresetUsed: resolvedBackdropPreset ?? null,
+    backdropReason: null,
+    fidelityRetryApplied: false,
     usedShot1Anchor: false,
     promptUsed: null,
     negativePromptUsed: null,
@@ -140,6 +157,7 @@ function validateInputImageRefs(urls: string[]): void {
 export async function initDeqxTicketStep(params: {
   ticketRef: string;
   sceneStyle: SceneStyle;
+  backdropPreset?: BackdropPresetId;
   secondShotMode: SecondShotMode;
   customInstructions?: string;
   postDeqxInternalNote: boolean;
@@ -177,10 +195,18 @@ export async function initDeqxTicketStep(params: {
 
   validateInputImageRefs(parsed.rawImageUrls);
 
+  const requestedPreset: BackdropPresetId =
+    params.backdropPreset ?? runtime.config.defaultBackdropPreset ?? "auto";
+  const dbSafeSceneStyle = mapBackdropPresetToLegacySceneStyle(
+    requestedPreset,
+    params.sceneStyle,
+  );
+
   const profile = selectCategoryProfile(parsed.productCategory, {
     title: parsed.title,
     attributes: parsed.garmentAttributes,
     sceneStyle: params.sceneStyle,
+    backdropPreset: requestedPreset,
     flashModel: runtime.config.geminiImageModel,
     proModel: runtime.config.geminiImageModelPro,
   });
@@ -191,6 +217,7 @@ export async function initDeqxTicketStep(params: {
     modelId: profile.modelId,
     providerId: runtime.config.aiProvider,
     resolvedSceneStyle: profile.resolvedSceneStyle,
+    resolvedBackdropPreset: profile.resolvedBackdropPreset,
   });
 
   const nowIso = new Date().toISOString();
@@ -224,7 +251,7 @@ export async function initDeqxTicketStep(params: {
     title: parsed.title,
     productCategory: parsed.productCategory,
     resolvedProfileKey: profile.key,
-    sceneStyle: params.sceneStyle,
+    sceneStyle: dbSafeSceneStyle,
     resolvedSceneStyle: profile.resolvedSceneStyle,
     secondShotMode: params.secondShotMode,
     status: "PROCESSING_AI",
@@ -245,6 +272,9 @@ export async function initDeqxTicketStep(params: {
       customInstructions: params.customInstructions?.trim() || null,
       postDeqxInternalNote: params.postDeqxInternalNote,
       existingDeqxNoteDetected: parsed.existingDeqxNoteDetected,
+      backdropPreset: requestedPreset,
+      resolvedBackdropPreset: profile.resolvedBackdropPreset,
+      backdropReason: profile.backdropReason,
     },
     productDraft: existing?.productDraft ?? null,
     aiValidationSummary: null,
@@ -298,6 +328,7 @@ export async function initManualJobStep(params: {
   price?: number | null;
   quantity?: number | null;
   sceneStyle?: SceneStyle;
+  backdropPreset?: BackdropPresetId;
   secondShotMode?: SecondShotMode;
   customInstructions?: string;
   postDeqxInternalNote?: boolean;
@@ -366,12 +397,19 @@ export async function initManualJobStep(params: {
       : parseAttributesFromDescription(params.title, bodyText);
 
   const sceneStyle = params.sceneStyle ?? "auto";
+  const requestedPreset: BackdropPresetId =
+    params.backdropPreset ?? runtime.config.defaultBackdropPreset ?? "auto";
+  const dbSafeSceneStyle = mapBackdropPresetToLegacySceneStyle(
+    requestedPreset,
+    sceneStyle,
+  );
   const secondShotMode = params.secondShotMode ?? "midshot_detail";
 
   const profile = selectCategoryProfile(params.productCategory, {
     title: params.title,
     attributes: garmentAttributes,
     sceneStyle,
+    backdropPreset: requestedPreset,
     flashModel: runtime.config.geminiImageModel,
     proModel: runtime.config.geminiImageModelPro,
   });
@@ -382,6 +420,7 @@ export async function initManualJobStep(params: {
     modelId: profile.modelId,
     providerId: params.ingestMeta?.providerOverride ?? runtime.config.aiProvider,
     resolvedSceneStyle: profile.resolvedSceneStyle,
+    resolvedBackdropPreset: profile.resolvedBackdropPreset,
   });
 
   const parsedPrice =
@@ -411,7 +450,7 @@ export async function initManualJobStep(params: {
     title: params.title.trim(),
     productCategory: params.productCategory.trim(),
     resolvedProfileKey: profile.key,
-    sceneStyle,
+    sceneStyle: dbSafeSceneStyle,
     resolvedSceneStyle: profile.resolvedSceneStyle,
     secondShotMode,
     status: initialStatus,
@@ -433,6 +472,9 @@ export async function initManualJobStep(params: {
       postDeqxInternalNote: Boolean(params.postDeqxInternalNote),
       existingDeqxNoteDetected: false,
       ...(params.ingestMeta ? { ingest: params.ingestMeta } : {}),
+      backdropPreset: requestedPreset,
+      resolvedBackdropPreset: profile.resolvedBackdropPreset,
+      backdropReason: profile.backdropReason,
     },
     productDraft: existing?.productDraft ?? null,
     aiValidationSummary: null,
@@ -485,14 +527,95 @@ export async function initManualJobStep(params: {
   return { record: saved, skippedDuplicate: false };
 }
 
+function needsFidelityRetry(validation: PairValidationResult): boolean {
+  if (validation.status === "skipped") return false;
+  if (validation.colorShiftSeverity === "severe") return true;
+  if (!validation.checks) return false;
+  return (
+    validation.checks.garmentColorMatch === false ||
+    validation.checks.patternPreservation === false ||
+    validation.checks.fabricTextureMatch === false
+  );
+}
+
+function countCoreFidelityChecks(validation: PairValidationResult): number {
+  const c = validation.checks;
+  if (!c) return 0;
+  return (
+    (c.garmentColorMatch ? 1 : 0) +
+    (c.patternPreservation ? 1 : 0) +
+    (c.fabricTextureMatch ? 1 : 0)
+  );
+}
+
+function colorShiftRank(severity: PairValidationResult["colorShiftSeverity"]): number {
+  switch (severity) {
+    case "none":
+      return 3;
+    case "minor":
+      return 2;
+    case "noticeable":
+      return 1;
+    case "severe":
+      return 0;
+    default:
+      return 2;
+  }
+}
+
+function isBetterFidelityCandidate(
+  candidate: PairValidationResult,
+  baseline: PairValidationResult,
+): boolean {
+  if (candidate.status === "failed" && baseline.status === "passed") return false;
+  const candCore = countCoreFidelityChecks(candidate);
+  const baseCore = countCoreFidelityChecks(baseline);
+  if (candCore !== baseCore) return candCore > baseCore;
+
+  const candColor = colorShiftRank(candidate.colorShiftSeverity);
+  const baseColor = colorShiftRank(baseline.colorShiftSeverity);
+  if (candColor !== baseColor) return candColor > baseColor;
+
+  if (candidate.status === "passed" && baseline.status !== "passed") return true;
+  return (candidate.score ?? 0) > (baseline.score ?? 0);
+}
+
+function buildFidelityCorrectionReasons(validation: PairValidationResult): string[] {
+  const out = [...validation.reasons];
+  const c = validation.checks;
+  if (c?.garmentColorMatch === false || validation.colorShiftSeverity === "severe") {
+    out.push(
+      "Restore the EXACT raw product dye hue, brightness, and saturation under neutral 5500K key light — zero amber/yellow, red, blue, or green ambient cast.",
+    );
+  }
+  if (c?.patternPreservation === false) {
+    out.push(
+      "Reproduce the EXACT raw embroidery motifs, print layout, check/stripe pitch, and border/zari width without simplifying, omitting, or inventing patterns.",
+    );
+  }
+  if (c?.fabricTextureMatch === false) {
+    out.push(
+      "Match the EXACT raw textile weave, gloss/matte sheen, and sheerness (keep sheer organza/net translucent, keep matte cotton matte, keep silk zari crisp).",
+    );
+  }
+  if (c?.backgroundContrastOk === false) {
+    out.push(
+      "Maintain strong figure-ground tonal separation between the garment edges and the background without tinting the dress itself.",
+    );
+  }
+  return Array.from(new Set(out.map((s) => s.trim()).filter(Boolean))).slice(0, 6);
+}
+
 /**
  * Steps 2 & 4: Generate or regenerate Shot 1 (Hero) or Shot 2 (Mid-Shot Detail / Back View)
- * using all raw ticket photos + Shot 1 consistency anchor when generating Shot 2.
+ * using all raw ticket photos, Stage 0 garment visual lock, category+color-aware editorial
+ * backdrop presets, Shot 1 consistency anchor on Shot 2, and a time-bounded 1× fidelity retry.
  */
 export async function generateSingleShotStep(params: {
   ticketId: string;
   shotIndex: 0 | 1;
   sceneStyleOverride?: SceneStyle;
+  backdropPresetOverride?: BackdropPresetId;
   secondShotModeOverride?: SecondShotMode;
   customInstructionsOverride?: string;
   forceRegenerate?: boolean;
@@ -506,7 +629,40 @@ export async function generateSingleShotStep(params: {
     throw new Error(`Queue ticket "${params.ticketId}" has no raw images.`);
   }
 
-  const effectiveSceneStyle = params.sceneStyleOverride ?? existing.sceneStyle ?? "auto";
+  // Fast skip before any remote image fetch or Stage 0 Gemini vision call
+  const existingPair = existing.comparisonPairs[params.shotIndex];
+  if (existingPair?.status === "generated" && existingPair.aiUrl && !params.forceRegenerate) {
+    return { record: existing, pair: existingPair, skipped: true };
+  }
+
+  const shot1ResolvedPreset =
+    existing.comparisonPairs[0]?.backdropPresetUsed ??
+    existing.sourcePayload.resolvedBackdropPreset ??
+    null;
+
+  const explicitPreset = params.backdropPresetOverride;
+  const requestedPreset: BackdropPresetId =
+    explicitPreset && explicitPreset !== "auto"
+      ? explicitPreset
+      : explicitPreset === "auto"
+        ? params.shotIndex === 1 && !params.forceRegenerate && shot1ResolvedPreset
+          ? shot1ResolvedPreset
+          : "auto"
+        : params.shotIndex === 1 && !params.sceneStyleOverride && shot1ResolvedPreset
+          ? shot1ResolvedPreset
+          : params.sceneStyleOverride && params.sceneStyleOverride !== "auto"
+            ? "auto"
+            : (existing.sourcePayload.backdropPreset ??
+                runtime.config.defaultBackdropPreset ??
+                "auto");
+
+  const effectiveSceneStyle: SceneStyle =
+    explicitPreset && explicitPreset !== "auto"
+      ? mapBackdropPresetToLegacySceneStyle(explicitPreset, existing.sceneStyle ?? "auto")
+      : explicitPreset === "auto"
+        ? "auto"
+        : (params.sceneStyleOverride ?? existing.sceneStyle ?? "auto");
+
   const effectiveSecondShot =
     params.secondShotModeOverride ?? existing.secondShotMode ?? "midshot_detail";
   const effectiveInstructions =
@@ -514,18 +670,16 @@ export async function generateSingleShotStep(params: {
       ? params.customInstructionsOverride.trim() || null
       : existing.sourcePayload.customInstructions;
 
-  const profile = selectCategoryProfile(existing.productCategory, {
+  // Initial heuristic profile (refined once Stage 0 visual lock completes)
+  let profile = selectCategoryProfile(existing.productCategory, {
     title: existing.title ?? undefined,
     attributes: existing.garmentAttributes,
     sceneStyle: effectiveSceneStyle,
+    backdropPreset: requestedPreset,
+    visualLock: existing.sourcePayload.garmentVisualLock ?? null,
     flashModel: runtime.config.geminiImageModel,
     proModel: runtime.config.geminiImageModelPro,
   });
-  const sizeProfile = extractSizeProfile(
-    existing.garmentAttributes,
-    profile.gender,
-    profile.garmentClass,
-  );
 
   const pairs: ImageComparisonPair[] =
     existing.comparisonPairs.length >= 2
@@ -536,13 +690,10 @@ export async function generateSingleShotStep(params: {
           modelId: profile.modelId,
           providerId: provider,
           resolvedSceneStyle: profile.resolvedSceneStyle,
+          resolvedBackdropPreset: profile.resolvedBackdropPreset,
         });
 
   const currentPair = pairs[params.shotIndex];
-  if (currentPair.status === "generated" && currentPair.aiUrl && !params.forceRegenerate) {
-    return { record: existing, pair: currentPair, skipped: true };
-  }
-
   const angle: ShotAngle =
     params.shotIndex === 0
       ? "cover"
@@ -564,7 +715,7 @@ export async function generateSingleShotStep(params: {
   if (shot1Ref && provider === "gemini") {
     try {
       const fetchRef = resolveFetchableMediaRef(shot1Ref, runtime);
-      shot1AnchorImage = await fetchSafeImageSource(fetchRef, AbortSignal.timeout(12000));
+      shot1AnchorImage = await fetchSafeImageSource(fetchRef, AbortSignal.timeout(10000));
     } catch {
       shot1AnchorImage = null;
     }
@@ -576,41 +727,29 @@ export async function generateSingleShotStep(params: {
     };
   }
 
-  const builtPrompt = buildCatalogPrompt({
-    ticketId: existing.ticketId,
-    title: existing.title,
-    productCategory: existing.productCategory,
-    brandName: runtime.config.brandName,
-    profile,
-    sizeProfile,
-    garmentAttributes: existing.garmentAttributes,
-    angle,
-    rawReferenceCount: 1 + auxRawUrls.length,
-    hasShot1ConsistencyAnchor: Boolean(shot1AnchorImage),
-    customInstructions: effectiveInstructions,
-  });
-
   const stepStartedAt = Date.now();
+  let lastBuiltPrompt: ReturnType<typeof buildCatalogPrompt> | null = null;
 
   try {
-    const retryResult = await withExponentialRetry(
-      async (signal) => {
-        let primaryImage: LoadedImage;
-        let rawReferenceImages: LoadedImage[] = [];
+    // Load raw source images ONCE so Stage 0, generation, fidelity retry, and Vision QA share bytes
+    let primaryImage: LoadedImage;
+    let rawReferenceImages: LoadedImage[] = [];
 
-        if (provider === "mock") {
-          primaryImage = {
-            bytes: new Uint8Array(0),
-            mimeType: "image/png",
-            sourceUrl: primaryRawUrl,
-          };
-          rawReferenceImages = auxRawUrls.map((u) => ({
-            bytes: new Uint8Array(0),
-            mimeType: "image/png",
-            sourceUrl: u,
-          }));
-        } else {
-          primaryImage = await fetchSafeImageSource(
+    if (provider === "mock") {
+      primaryImage = {
+        bytes: new Uint8Array(0),
+        mimeType: "image/png",
+        sourceUrl: primaryRawUrl,
+      };
+      rawReferenceImages = auxRawUrls.map((u) => ({
+        bytes: new Uint8Array(0),
+        mimeType: "image/png",
+        sourceUrl: u,
+      }));
+    } else {
+      const loadedRaw = await withExponentialRetry(
+        async (signal) => {
+          const primary = await fetchSafeImageSource(
             resolveFetchableMediaRef(primaryRawUrl, runtime),
             signal,
           );
@@ -619,12 +758,73 @@ export async function generateSingleShotStep(params: {
               fetchSafeImageSource(resolveFetchableMediaRef(u, runtime), signal),
             ),
           );
-          rawReferenceImages = auxSettled
+          const refs = auxSettled
             .filter((r): r is PromiseFulfilledResult<LoadedImage> => r.status === "fulfilled")
             .map((r) => r.value);
-        }
+          return { primary, refs };
+        },
+        { maxRetries: 1, baseDelayMs: 800, maxDelayMs: 2500, timeoutMs: 18000 },
+      );
+      primaryImage = loadedRaw.value.primary;
+      rawReferenceImages = loadedRaw.value.refs;
+    }
 
-        const generated = await generateCatalogImage(
+    // Stage 0: Extract or reuse structured GarmentVisualLock (cached on ticket so Shot 2 adds 0ms)
+    const cachedLock = existing.sourcePayload.garmentVisualLock ?? null;
+    const shouldReuseLock =
+      cachedLock !== null &&
+      (cachedLock.source === "gemini_vision" ||
+        params.shotIndex === 1 ||
+        provider === "mock");
+
+    const visualLock: GarmentVisualLock = shouldReuseLock
+      ? cachedLock
+      : await analyzeRawGarmentVisualLock({
+          provider,
+          apiKey: runtime.secrets.geminiApiKey,
+          analyzerModel: runtime.config.geminiValidatorModel,
+          title: existing.title,
+          productCategory: existing.productCategory,
+          description: existing.sourcePayload.deqxBodyText,
+          attributes: existing.garmentAttributes,
+          rawImages: [primaryImage, ...rawReferenceImages],
+          timeoutMs: 8000,
+        });
+
+    profile = selectCategoryProfile(existing.productCategory, {
+      title: existing.title ?? undefined,
+      attributes: existing.garmentAttributes,
+      sceneStyle: effectiveSceneStyle,
+      backdropPreset: requestedPreset,
+      visualLock,
+      flashModel: runtime.config.geminiImageModel,
+      proModel: runtime.config.geminiImageModelPro,
+    });
+    const sizeProfile = extractSizeProfile(
+      existing.garmentAttributes,
+      profile.gender,
+      profile.garmentClass,
+    );
+
+    const builtPrompt = buildCatalogPrompt({
+      ticketId: existing.ticketId,
+      title: existing.title,
+      productCategory: existing.productCategory,
+      brandName: runtime.config.brandName,
+      profile,
+      sizeProfile,
+      garmentAttributes: existing.garmentAttributes,
+      visualLock,
+      angle,
+      rawReferenceCount: 1 + rawReferenceImages.length,
+      hasShot1ConsistencyAnchor: Boolean(shot1AnchorImage),
+      customInstructions: effectiveInstructions,
+    });
+    lastBuiltPrompt = builtPrompt;
+
+    const retryResult = await withExponentialRetry(
+      async (signal) =>
+        generateCatalogImage(
           {
             provider,
             apiKey: runtime.secrets.geminiApiKey,
@@ -632,43 +832,154 @@ export async function generateSingleShotStep(params: {
             modelId: profile.modelId,
             angle,
             sceneStyle: profile.resolvedSceneStyle,
+            backdropPreset: profile.resolvedBackdropPreset,
             aspectRatio: profile.aspectRatioHint,
             positivePrompt: builtPrompt.positivePrompt,
+            systemInstruction: builtPrompt.systemInstruction,
+            temperature: 0.2,
             primaryImage,
             rawReferenceImages,
             shot1ConsistencyAnchor: provider === "gemini" ? shot1AnchorImage : null,
           },
           signal,
-        );
-
-        return { primaryImage, rawReferenceImages, generated };
-      },
-      { maxRetries: 2, baseDelayMs: 1500, maxDelayMs: 6000, timeoutMs: 50000 },
+        ),
+      { maxRetries: 2, baseDelayMs: 1500, maxDelayMs: 6000, timeoutMs: 42000 },
     );
 
-    const { primaryImage, rawReferenceImages, generated } = retryResult.value;
-
-    const validation = await validateGeneratedCatalogImage({
+    let winningGenerated = retryResult.value;
+    let winningPrompt = builtPrompt;
+    let winningValidation = await validateGeneratedCatalogImage({
       provider,
       apiKey: runtime.secrets.geminiApiKey,
       validatorModel: runtime.config.geminiValidatorModel,
       skipValidation: runtime.config.aiSkipValidation,
       brandName: runtime.config.brandName,
       rawImage: primaryImage,
-      generatedBytes: generated.bytes,
-      declaredMimeType: generated.mimeType,
+      rawReferenceImages,
+      generatedBytes: winningGenerated.bytes,
+      declaredMimeType: winningGenerated.mimeType,
       productCategory: existing.productCategory,
       garmentAttributes: existing.garmentAttributes,
+      visualLock,
       angle,
       sceneStyle: profile.resolvedSceneStyle,
+      backdropPreset: profile.resolvedBackdropPreset,
     });
+
+    let totalAttempts = retryResult.attempts;
+    let fidelityRetryApplied = false;
+
+    // Automatic 1× fidelity self-correction retry (time-bounded to stay inside Vercel 60s limit)
+    const elapsedBeforeRetry = Date.now() - stepStartedAt;
+    if (
+      provider === "gemini" &&
+      runtime.config.aiAutoRetryOnFidelityFail &&
+      !runtime.config.aiSkipValidation &&
+      needsFidelityRetry(winningValidation) &&
+      elapsedBeforeRetry < 28_000
+    ) {
+      try {
+        const correctionReasons = buildFidelityCorrectionReasons(winningValidation);
+        const correctivePrompt = buildCatalogPrompt({
+          ticketId: existing.ticketId,
+          title: existing.title,
+          productCategory: existing.productCategory,
+          brandName: runtime.config.brandName,
+          profile,
+          sizeProfile,
+          garmentAttributes: existing.garmentAttributes,
+          visualLock,
+          angle,
+          rawReferenceCount: 1 + rawReferenceImages.length,
+          hasShot1ConsistencyAnchor: Boolean(shot1AnchorImage),
+          customInstructions: effectiveInstructions,
+          fidelityCorrectionReasons: correctionReasons,
+        });
+
+        const retryBudgetMs = Math.max(
+          12_000,
+          Math.min(26_000, 52_000 - (Date.now() - stepStartedAt)),
+        );
+        const retryGenerated = await generateCatalogImage(
+          {
+            provider,
+            apiKey: runtime.secrets.geminiApiKey,
+            ticketId: existing.ticketId,
+            modelId: profile.modelId,
+            angle,
+            sceneStyle: profile.resolvedSceneStyle,
+            backdropPreset: profile.resolvedBackdropPreset,
+            aspectRatio: profile.aspectRatioHint,
+            positivePrompt: correctivePrompt.positivePrompt,
+            systemInstruction: correctivePrompt.systemInstruction,
+            temperature: 0.12,
+            primaryImage,
+            rawReferenceImages,
+            shot1ConsistencyAnchor: shot1AnchorImage,
+          },
+          AbortSignal.timeout(retryBudgetMs),
+        );
+
+        totalAttempts += 1;
+        fidelityRetryApplied = true;
+
+        const retryValidation = await validateGeneratedCatalogImage({
+          provider,
+          apiKey: runtime.secrets.geminiApiKey,
+          validatorModel: runtime.config.geminiValidatorModel,
+          skipValidation: runtime.config.aiSkipValidation,
+          brandName: runtime.config.brandName,
+          rawImage: primaryImage,
+          rawReferenceImages,
+          generatedBytes: retryGenerated.bytes,
+          declaredMimeType: retryGenerated.mimeType,
+          productCategory: existing.productCategory,
+          garmentAttributes: existing.garmentAttributes,
+          visualLock,
+          angle,
+          sceneStyle: profile.resolvedSceneStyle,
+          backdropPreset: profile.resolvedBackdropPreset,
+          timeoutMs: 12_000,
+        });
+
+        if (isBetterFidelityCandidate(retryValidation, winningValidation)) {
+          const prevScore = winningValidation.score ?? "—";
+          const nextScore = retryValidation.score ?? "—";
+          winningGenerated = {
+            ...retryGenerated,
+            modelNotes: [
+              retryGenerated.modelNotes,
+              `Auto fidelity retry selected (${prevScore} → ${nextScore}/100).`,
+            ]
+              .filter(Boolean)
+              .join(" ")
+              .slice(0, 400),
+          };
+          winningValidation = retryValidation;
+          winningPrompt = correctivePrompt;
+        } else {
+          winningGenerated = {
+            ...winningGenerated,
+            modelNotes: [
+              winningGenerated.modelNotes,
+              `Auto fidelity retry evaluated (${retryValidation.score ?? "—"}/100); kept higher-scoring attempt 1 (${winningValidation.score ?? "—"}/100).`,
+            ]
+              .filter(Boolean)
+              .join(" ")
+              .slice(0, 400),
+          };
+        }
+      } catch {
+        // Non-fatal: preserve attempt 1 so timeout/rate-limit on fidelity retry never drops a shot
+      }
+    }
 
     const stored = await saveMediaBytes({
       folder: "ai-queue",
       groupId: existing.ticketId,
       slotLabel,
-      bytes: generated.bytes,
-      mimeType: generated.mimeType,
+      bytes: winningGenerated.bytes,
+      mimeType: winningGenerated.mimeType,
       runtime,
     });
 
@@ -680,18 +991,21 @@ export async function generateSingleShotStep(params: {
       aiUrl: stored.storedRef,
       storageBackend: stored.backend,
       storageKey: stored.storageKey,
-      providerId: generated.providerId,
-      modelId: generated.modelId,
+      providerId: winningGenerated.providerId,
+      modelId: winningGenerated.modelId,
       sceneStyleUsed: profile.resolvedSceneStyle,
+      backdropPresetUsed: profile.resolvedBackdropPreset,
+      backdropReason: profile.backdropReason,
+      fidelityRetryApplied,
       usedShot1Anchor: Boolean(shot1AnchorImage),
-      promptUsed: builtPrompt.positivePrompt,
-      negativePromptUsed: builtPrompt.negativePrompt,
+      promptUsed: winningPrompt.positivePrompt,
+      negativePromptUsed: winningPrompt.negativePrompt,
       referenceUrlsUsed: rawReferenceImages.map((r) => r.sourceUrl),
-      modelNotes: generated.modelNotes,
+      modelNotes: winningGenerated.modelNotes,
       status: "generated",
-      validation,
+      validation: winningValidation,
       selectedForCatalog: "ai",
-      attempts: retryResult.attempts,
+      attempts: totalAttempts,
       attemptLogs: retryResult.attemptLogs,
       durationMs: Date.now() - stepStartedAt,
       errorMessage: null,
@@ -725,8 +1039,25 @@ export async function generateSingleShotStep(params: {
             : "READY_FOR_REVIEW"
           : fresh.status;
 
+      const nextBackdropPreset: BackdropPresetId =
+        explicitPreset ??
+        fresh.sourcePayload.backdropPreset ??
+        runtime.config.defaultBackdropPreset ??
+        "auto";
+      const shouldUpdateTicketResolved =
+        params.shotIndex === 0 ||
+        !fresh.sourcePayload.resolvedBackdropPreset ||
+        Boolean(explicitPreset);
+      const nextLock =
+        visualLock.source === "gemini_vision" || !fresh.sourcePayload.garmentVisualLock
+          ? visualLock
+          : fresh.sourcePayload.garmentVisualLock;
+
       const patch: Partial<PendingProductRecord> = {
-        sceneStyle: effectiveSceneStyle,
+        sceneStyle: mapBackdropPresetToLegacySceneStyle(
+          nextBackdropPreset,
+          effectiveSceneStyle,
+        ),
         resolvedSceneStyle: profile.resolvedSceneStyle,
         secondShotMode: effectiveSecondShot,
         resolvedProfileKey: profile.key,
@@ -741,13 +1072,19 @@ export async function generateSingleShotStep(params: {
         needsManualAttention:
           fresh.needsManualAttention || hasQaIssue || freshPrevErrors.length > 0 || priceMissing,
         status: nextStatus,
-      };
-      if (effectiveInstructions !== fresh.sourcePayload.customInstructions) {
-        patch.sourcePayload = {
+        sourcePayload: {
           ...fresh.sourcePayload,
           customInstructions: effectiveInstructions,
-        };
-      }
+          backdropPreset: nextBackdropPreset,
+          resolvedBackdropPreset: shouldUpdateTicketResolved
+            ? profile.resolvedBackdropPreset
+            : fresh.sourcePayload.resolvedBackdropPreset,
+          backdropReason: shouldUpdateTicketResolved
+            ? profile.backdropReason
+            : fresh.sourcePayload.backdropReason,
+          garmentVisualLock: nextLock,
+        },
+      };
       return patch;
     });
 
@@ -768,9 +1105,12 @@ export async function generateSingleShotStep(params: {
       providerId: provider,
       modelId: profile.modelId,
       sceneStyleUsed: profile.resolvedSceneStyle,
+      backdropPresetUsed: profile.resolvedBackdropPreset,
+      backdropReason: profile.backdropReason,
+      fidelityRetryApplied: false,
       usedShot1Anchor: Boolean(shot1AnchorImage),
-      promptUsed: builtPrompt.positivePrompt,
-      negativePromptUsed: builtPrompt.negativePrompt,
+      promptUsed: lastBuiltPrompt?.positivePrompt ?? currentPair.promptUsed,
+      negativePromptUsed: lastBuiltPrompt?.negativePrompt ?? currentPair.negativePromptUsed,
       status: "failed",
       attempts,
       attemptLogs,
@@ -849,6 +1189,11 @@ export async function generateProductDraftStep(params: {
     title: existing.title ?? undefined,
     attributes: existing.garmentAttributes,
     sceneStyle: existing.sceneStyle,
+    backdropPreset:
+      existing.sourcePayload.resolvedBackdropPreset ??
+      existing.sourcePayload.backdropPreset ??
+      runtime.config.defaultBackdropPreset,
+    visualLock: existing.sourcePayload.garmentVisualLock ?? null,
     flashModel: runtime.config.geminiImageModel,
     proModel: runtime.config.geminiImageModelPro,
   });
@@ -981,6 +1326,7 @@ export async function finalizeTicketStep(params: {
 export async function runFullTicketPipeline(params: {
   ticketId: string;
   sceneStyle?: SceneStyle;
+  backdropPreset?: BackdropPresetId;
   secondShotMode?: SecondShotMode;
   customInstructions?: string;
   forceRegenerate?: boolean;
@@ -991,6 +1337,7 @@ export async function runFullTicketPipeline(params: {
       ticketId: params.ticketId,
       shotIndex: 0,
       sceneStyleOverride: params.sceneStyle,
+      backdropPresetOverride: params.backdropPreset,
       secondShotModeOverride: params.secondShotMode,
       customInstructionsOverride: params.customInstructions,
       forceRegenerate: params.forceRegenerate,
@@ -1002,10 +1349,17 @@ export async function runFullTicketPipeline(params: {
     }),
   ]);
 
+  // When Smart Auto is used, omit backdropPresetOverride on Shot 2 so it inherits Shot 1's resolved backdrop
+  const shot2PresetOverride =
+    params.backdropPreset && params.backdropPreset !== "auto"
+      ? params.backdropPreset
+      : undefined;
+
   await generateSingleShotStep({
     ticketId: params.ticketId,
     shotIndex: 1,
     sceneStyleOverride: params.sceneStyle,
+    backdropPresetOverride: shot2PresetOverride,
     secondShotModeOverride: params.secondShotMode,
     customInstructionsOverride: params.customInstructions,
     forceRegenerate: params.forceRegenerate,

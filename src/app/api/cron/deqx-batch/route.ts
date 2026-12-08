@@ -4,7 +4,11 @@ import {
   isBatchCurrentlyRunning,
   runDeqxNewBatch,
 } from "@/lib/ai-queue/batch.server";
-import { SCENE_STYLES, SECOND_SHOT_MODES } from "@/lib/ai-queue/types";
+import {
+  BACKDROP_PRESET_IDS,
+  SCENE_STYLES,
+  SECOND_SHOT_MODES,
+} from "@/lib/ai-queue/types";
 import { getResolvedStudioRuntime } from "@/lib/settings.server";
 import { jsonError, requireApiKeyOrStaff } from "@/lib/supabase/auth";
 
@@ -15,6 +19,7 @@ const RunBatchBodySchema = z.object({
   dryRun: z.boolean().optional().default(false),
   maxTickets: z.number().int().min(1).max(50).optional(),
   sceneStyle: z.enum(SCENE_STYLES).optional(),
+  backdropPreset: z.enum(BACKDROP_PRESET_IDS).optional(),
   secondShotMode: z.enum(SECOND_SHOT_MODES).optional(),
   postDeqxInternalNote: z.boolean().optional(),
   customInstructions: z.string().max(1000).optional(),
@@ -75,6 +80,7 @@ export async function POST(request: Request) {
       dryRun: body.dryRun,
       maxTickets: body.maxTickets,
       sceneStyle: body.sceneStyle,
+      backdropPreset: body.backdropPreset,
       secondShotMode: body.secondShotMode,
       postDeqxInternalNote: body.postDeqxInternalNote,
       customInstructions: body.customInstructions,

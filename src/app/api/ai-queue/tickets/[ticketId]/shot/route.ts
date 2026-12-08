@@ -20,6 +20,7 @@ export async function POST(
       ticketId: decodeURIComponent(ticketId),
       shotIndex: input.shotIndex,
       sceneStyleOverride: input.sceneStyle,
+      backdropPresetOverride: input.backdropPreset,
       secondShotModeOverride: input.secondShotMode,
       customInstructionsOverride: input.customInstructions,
       forceRegenerate: input.forceRegenerate,

@@ -30,6 +30,7 @@ export async function GET(request: Request) {
         times: runtime.config.batchTimes,
         maxTicketsPerRun: runtime.config.batchMaxTicketsPerRun,
         sceneStyle: runtime.config.batchSceneStyle,
+        backdropPreset: runtime.config.defaultBackdropPreset,
         secondShotMode: runtime.config.batchSecondShotMode,
         postDeqxNote: runtime.config.batchPostDeqxNote,
         customInstructions: runtime.config.batchCustomInstructions,

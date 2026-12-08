@@ -33,8 +33,11 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
+import { BackdropPresetSelect } from "@/components/admin/ai-queue/BackdropPresetSelect";
 import { Textarea } from "@/components/ui/textarea";
+import { mapBackdropPresetToLegacySceneStyle } from "@/lib/ai-queue/backdrop-presets";
 import type {
+  BackdropPresetId,
   DeqxNewTicketListItem,
   SceneStyle,
   SecondShotMode,
@@ -46,6 +49,7 @@ import { cn } from "@/lib/utils";
 export interface ImportBatchConfig {
   ticketRefs: string[];
   sceneStyle: SceneStyle;
+  backdropPreset: BackdropPresetId;
   secondShotMode: SecondShotMode;
   postDeqxInternalNote: boolean;
   customInstructions: string;
@@ -69,7 +73,7 @@ export function DeqxImportDialog({
   const [search, setSearch] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
-  const [sceneStyle, setSceneStyle] = useState<SceneStyle>("auto");
+  const [backdropPreset, setBackdropPreset] = useState<BackdropPresetId>("auto");
   const [secondShotMode, setSecondShotMode] =
     useState<SecondShotMode>("midshot_detail");
   const [postDeqxInternalNote, setPostDeqxInternalNote] = useState(true);
@@ -114,7 +118,8 @@ export function DeqxImportDialog({
     if (refs.length === 0) return;
     onStartImport({
       ticketRefs: refs,
-      sceneStyle,
+      sceneStyle: mapBackdropPresetToLegacySceneStyle(backdropPreset, "auto"),
+      backdropPreset,
       secondShotMode,
       postDeqxInternalNote,
       customInstructions: customInstructions.trim(),
@@ -297,22 +302,13 @@ export function DeqxImportDialog({
           {/* Batch Generation Options */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-xl border border-border/60 bg-muted/25 p-3.5">
             <div className="space-y-1.5">
-              <Label htmlFor="deqx-scene-style">Hybrid Backdrop Style</Label>
-              <Select
-                value={sceneStyle}
-                onValueChange={(v) => setSceneStyle(v as SceneStyle)}
-              >
-                <SelectTrigger id="deqx-scene-style" className="h-8.5 text-xs">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="auto">
-                    Auto (Ethnic → Heritage, Formal → Studio)
-                  </SelectItem>
-                  <SelectItem value="kerala_heritage">Kerala Heritage Interior</SelectItem>
-                  <SelectItem value="neutral_studio">Neutral Studio Cyclorama</SelectItem>
-                </SelectContent>
-              </Select>
+              <Label htmlFor="deqx-scene-style">Editorial Backdrop</Label>
+              <BackdropPresetSelect
+                id="deqx-scene-style"
+                value={backdropPreset}
+                onValueChange={setBackdropPreset}
+                triggerClassName="h-8.5 text-xs"
+              />
             </div>
 
             <div className="space-y-1.5">

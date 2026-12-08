@@ -28,8 +28,14 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { BackdropPresetSelect } from "@/components/admin/ai-queue/BackdropPresetSelect";
 import { Textarea } from "@/components/ui/textarea";
-import type { SceneStyle, SecondShotMode } from "@/lib/ai-queue/types";
+import { mapBackdropPresetToLegacySceneStyle } from "@/lib/ai-queue/backdrop-presets";
+import type {
+  BackdropPresetId,
+  SceneStyle,
+  SecondShotMode,
+} from "@/lib/ai-queue/types";
 
 export interface ManualJobPayload {
   title: string;
@@ -40,21 +46,31 @@ export interface ManualJobPayload {
   price: number | null;
   quantity: number;
   sceneStyle: SceneStyle;
+  backdropPreset: BackdropPresetId;
   secondShotMode: SecondShotMode;
   customInstructions: string;
 }
 
 const PRESET_CATEGORIES = [
   "Kanjivaram Silk Saree",
+  "Banarasi Silk Saree",
   "Set Saree",
+  "Organza Saree",
+  "Tissue Saree",
   "Semi Tussar Silk Saree",
   "Fancy Saree",
   "Cotton Saree",
   "Daily Wear Saree",
   "Women's Ethnic Kurti",
+  "Anarkali Kurti",
   "Churidar",
+  "Salwar Suit",
+  "Sharara / Palazzo Suit",
   "Unstitched Salwar",
+  "Dhawani / Half Saree",
+  "Lehenga / Lacha",
   "Men's Formal Suit",
+  "Men's Sherwani",
   "Men's Kurta",
   "Men's Cotton Dhoti",
   "Men's Shirt & Dhoti Combo",
@@ -81,7 +97,7 @@ export function ManualJobDialog({
   const [quantity, setQuantity] = useState("1");
   const [attributesText, setAttributesText] = useState("");
   const [description, setDescription] = useState("");
-  const [sceneStyle, setSceneStyle] = useState<SceneStyle>("auto");
+  const [backdropPreset, setBackdropPreset] = useState<BackdropPresetId>("auto");
   const [secondShotMode, setSecondShotMode] =
     useState<SecondShotMode>("midshot_detail");
   const [customInstructions, setCustomInstructions] = useState("");
@@ -97,7 +113,7 @@ export function ManualJobDialog({
     setQuantity("1");
     setAttributesText("");
     setDescription("");
-    setSceneStyle("auto");
+    setBackdropPreset("auto");
     setSecondShotMode("midshot_detail");
     setCustomInstructions("");
     setImageUrls([]);
@@ -178,7 +194,8 @@ export function ManualJobDialog({
           ? parsedPrice
           : null,
       quantity: parsedQty,
-      sceneStyle,
+      sceneStyle: mapBackdropPresetToLegacySceneStyle(backdropPreset, "auto"),
+      backdropPreset,
       secondShotMode,
       customInstructions: customInstructions.trim(),
     };
@@ -395,20 +412,12 @@ export function ManualJobDialog({
               </div>
 
               <div className="space-y-1.5">
-                <Label htmlFor="man-scene">Hybrid Backdrop Style</Label>
-                <Select
-                  value={sceneStyle}
-                  onValueChange={(v) => setSceneStyle(v as SceneStyle)}
-                >
-                  <SelectTrigger id="man-scene" className="text-xs">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="auto">Auto (Hybrid default)</SelectItem>
-                    <SelectItem value="kerala_heritage">Kerala Heritage Interior</SelectItem>
-                    <SelectItem value="neutral_studio">Neutral Studio Cyclorama</SelectItem>
-                  </SelectContent>
-                </Select>
+                <Label htmlFor="man-scene">Editorial Backdrop</Label>
+                <BackdropPresetSelect
+                  id="man-scene"
+                  value={backdropPreset}
+                  onValueChange={setBackdropPreset}
+                />
               </div>
 
               <div className="space-y-1.5">

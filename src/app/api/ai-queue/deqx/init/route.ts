@@ -14,6 +14,7 @@ export async function POST(request: Request) {
     const res = await initDeqxTicketStep({
       ticketRef: input.ticketRef,
       sceneStyle: input.sceneStyle,
+      backdropPreset: input.backdropPreset,
       secondShotMode: input.secondShotMode,
       customInstructions: input.customInstructions,
       postDeqxInternalNote: input.postDeqxInternalNote,

@@ -72,6 +72,7 @@ export async function POST(request: Request) {
       price: input.price,
       quantity: input.quantity,
       sceneStyle: input.sceneStyle,
+      backdropPreset: input.backdropPreset,
       secondShotMode: input.secondShotMode,
       customInstructions: input.customInstructions,
       sourceType: "webhook",

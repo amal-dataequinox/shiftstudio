@@ -10,7 +10,11 @@ import {
   runFullTicketPipeline,
 } from "@/lib/ai-queue/steps.server";
 import { patchPendingProductFields } from "@/lib/ai-queue/store.server";
-import { SCENE_STYLES, SECOND_SHOT_MODES } from "@/lib/ai-queue/types";
+import {
+  BACKDROP_PRESET_IDS,
+  SCENE_STYLES,
+  SECOND_SHOT_MODES,
+} from "@/lib/ai-queue/types";
 import { getResolvedStudioRuntime } from "@/lib/settings.server";
 import { jsonError, requireApiKeyOnly } from "@/lib/supabase/auth";
 
@@ -31,6 +35,7 @@ const DeqxWebhookSchema = z.object({
     })
     .optional(),
   sceneStyle: z.enum(SCENE_STYLES).optional(),
+  backdropPreset: z.enum(BACKDROP_PRESET_IDS).optional(),
   secondShotMode: z.enum(SECOND_SHOT_MODES).optional(),
   customInstructions: z.string().trim().max(1000).optional(),
   postDeqxInternalNote: z.boolean().optional(),
@@ -75,12 +80,14 @@ export async function POST(request: Request) {
 
     const runtime = await getResolvedStudioRuntime();
     const sceneStyle = input.sceneStyle ?? runtime.config.batchSceneStyle;
+    const backdropPreset = input.backdropPreset ?? runtime.config.defaultBackdropPreset;
     const secondShotMode = input.secondShotMode ?? runtime.config.batchSecondShotMode;
     const postNote = input.postDeqxInternalNote ?? runtime.config.autoPostDeqxNote;
 
     const init = await initDeqxTicketStep({
       ticketRef,
       sceneStyle,
+      backdropPreset,
       secondShotMode,
       customInstructions: input.customInstructions,
       postDeqxInternalNote: postNote,
@@ -151,6 +158,7 @@ export async function POST(request: Request) {
     const finalized = await runFullTicketPipeline({
       ticketId: init.record.ticketId,
       sceneStyle,
+      backdropPreset,
       secondShotMode,
       customInstructions: input.customInstructions,
     });

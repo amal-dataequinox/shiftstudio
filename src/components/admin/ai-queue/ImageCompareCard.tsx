@@ -12,6 +12,7 @@ import {
   X,
 } from "lucide-react";
 import { useState } from "react";
+import { BackdropPresetSelect } from "@/components/admin/ai-queue/BackdropPresetSelect";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -27,7 +28,12 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import {
+  getBackdropPresetSpec,
+  mapBackdropPresetToLegacySceneStyle,
+} from "@/lib/ai-queue/backdrop-presets";
 import type {
+  BackdropPresetId,
   CatalogSelection,
   ImageComparisonPair,
   SceneStyle,
@@ -47,6 +53,7 @@ const CHECK_LABELS: Array<{
   { key: "fabricTextureMatch", label: "Texture" },
   { key: "noHallucinatedObjects", label: "No Artifacts" },
   { key: "backgroundCleanliness", label: "Backdrop" },
+  { key: "backgroundContrastOk", label: "Contrast" },
 ];
 
 export function ImageCompareCard({
@@ -59,6 +66,7 @@ export function ImageCompareCard({
   onRegenerate,
   regenerating,
   defaultSceneStyle,
+  defaultBackdropPreset,
   defaultSecondShotMode,
 }: {
   pair: ImageComparisonPair;
@@ -69,17 +77,24 @@ export function ImageCompareCard({
   onSelectionChange: (next: CatalogSelection) => void;
   onRegenerate: (opts: {
     sceneStyle: SceneStyle;
+    backdropPreset: BackdropPresetId;
     secondShotMode: SecondShotMode;
     customInstructions: string;
   }) => void;
   regenerating: boolean;
   defaultSceneStyle: SceneStyle;
+  defaultBackdropPreset?: BackdropPresetId;
   defaultSecondShotMode: SecondShotMode;
 }) {
+  const initialBackdrop: BackdropPresetId =
+    defaultBackdropPreset ??
+    pair.backdropPresetUsed ??
+    (defaultSceneStyle === "neutral_studio" ? "neutral_studio" : "auto");
+
   const [viewMode, setViewMode] = useState<"split" | "slider">("split");
   const [sliderPos, setSliderPos] = useState(50);
   const [showRegen, setShowRegen] = useState(false);
-  const [sceneStyle, setSceneStyle] = useState<SceneStyle>(defaultSceneStyle);
+  const [backdropPreset, setBackdropPreset] = useState<BackdropPresetId>(initialBackdrop);
   const [secondShotMode, setSecondShotMode] =
     useState<SecondShotMode>(defaultSecondShotMode);
   const [extraNote, setExtraNote] = useState("");
@@ -88,6 +103,9 @@ export function ImageCompareCard({
   const rawSrc = resolvePublicImageSrc(pair.rawUrl, cdnBaseUrl);
   const aiSrc = pair.aiUrl ? resolvePublicImageSrc(pair.aiUrl, cdnBaseUrl) : null;
   const qa = pair.validation;
+  const resolvedPresetSpec = pair.backdropPresetUsed
+    ? getBackdropPresetSpec(pair.backdropPresetUsed)
+    : null;
 
   const renderQaBadge = () => {
     if (pair.status === "pending") return <Badge variant="outline">Pending</Badge>;
@@ -126,11 +144,43 @@ export function ImageCompareCard({
               {title}
             </h4>
             {renderQaBadge()}
-            {pair.sceneStyleUsed && (
-              <Badge variant="outline" className="text-[10px] font-normal">
-                {pair.sceneStyleUsed === "kerala_heritage"
-                  ? "Kerala Heritage"
-                  : "Neutral Studio"}
+            {resolvedPresetSpec ? (
+              <Badge
+                variant="outline"
+                title={pair.backdropReason ?? resolvedPresetSpec.tagline}
+                className="text-[10px] font-normal gap-1.5"
+              >
+                <span
+                  className="inline-flex shrink-0 items-center -space-x-1"
+                  aria-hidden="true"
+                >
+                  <span
+                    className="h-2 w-2 rounded-full ring-1 ring-black/20 dark:ring-white/25"
+                    style={{ backgroundColor: resolvedPresetSpec.swatches[0] }}
+                  />
+                  <span
+                    className="h-2 w-2 rounded-full ring-1 ring-black/20 dark:ring-white/25"
+                    style={{ backgroundColor: resolvedPresetSpec.swatches[1] }}
+                  />
+                </span>
+                {resolvedPresetSpec.shortLabel}
+              </Badge>
+            ) : (
+              pair.sceneStyleUsed && (
+                <Badge variant="outline" className="text-[10px] font-normal">
+                  {pair.sceneStyleUsed === "kerala_heritage"
+                    ? "Kerala Heritage"
+                    : "Neutral Studio"}
+                </Badge>
+              )
+            )}
+            {pair.fidelityRetryApplied && (
+              <Badge
+                variant="info"
+                title="Automatic 1× color/pattern/fabric fidelity retry ran and kept the highest-scoring image"
+                className="text-[10px] font-normal"
+              >
+                Fidelity Retry
               </Badge>
             )}
             {pair.usedShot1Anchor && (
@@ -203,21 +253,13 @@ export function ImageCompareCard({
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             <div className="space-y-1">
               <label className="text-[11px] font-medium text-muted-foreground">
-                Backdrop / Scene
+                Editorial Backdrop
               </label>
-              <Select
-                value={sceneStyle}
-                onValueChange={(v) => setSceneStyle(v as SceneStyle)}
-              >
-                <SelectTrigger className="h-8.5 text-xs">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="auto">Auto (Hybrid default)</SelectItem>
-                  <SelectItem value="kerala_heritage">Kerala Heritage Interior</SelectItem>
-                  <SelectItem value="neutral_studio">Neutral Studio Cyclorama</SelectItem>
-                </SelectContent>
-              </Select>
+              <BackdropPresetSelect
+                value={backdropPreset}
+                onValueChange={setBackdropPreset}
+                triggerClassName="h-8.5 text-xs"
+              />
             </div>
             {pair.index === 1 && (
               <div className="space-y-1">
@@ -243,7 +285,7 @@ export function ImageCompareCard({
             <Input
               value={extraNote}
               onChange={(e) => setExtraNote(e.target.value)}
-              placeholder="Optional art-direction tweak (e.g. brighter zari sheen, relaxed pose)…"
+              placeholder="Optional art-direction tweak (e.g. softer bokeh, relaxed pose — dress stays unchanged)…"
               className="h-8.5 flex-1 text-xs"
             />
             <Button
@@ -252,7 +294,11 @@ export function ImageCompareCard({
               disabled={regenerating}
               onClick={() => {
                 onRegenerate({
-                  sceneStyle,
+                  sceneStyle: mapBackdropPresetToLegacySceneStyle(
+                    backdropPreset,
+                    backdropPreset === "auto" ? "auto" : defaultSceneStyle,
+                  ),
+                  backdropPreset,
                   secondShotMode,
                   customInstructions: extraNote.trim(),
                 });
@@ -388,7 +434,7 @@ export function ImageCompareCard({
           </div>
         )}
 
-        {/* 7-check QA Breakdown */}
+        {/* 7–8 check QA Breakdown */}
         {qa && (
           <div className="mt-3.5 space-y-2">
             {qa.summary && (
@@ -396,8 +442,8 @@ export function ImageCompareCard({
             )}
             {qa.checks && (
               <div className="flex flex-wrap gap-1.5">
-                {CHECK_LABELS.map((item) => {
-                  const ok = qa.checks![item.key];
+                {CHECK_LABELS.filter((item) => qa.checks![item.key] !== undefined).map((item) => {
+                  const ok = Boolean(qa.checks![item.key]);
                   return (
                     <span
                       key={item.key}
@@ -413,6 +459,19 @@ export function ImageCompareCard({
                     </span>
                   );
                 })}
+                {(qa.colorShiftSeverity === "noticeable" || qa.colorShiftSeverity === "severe") && (
+                  <span
+                    className={cn(
+                      "inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium",
+                      qa.colorShiftSeverity === "severe"
+                        ? "border-rose-600/30 bg-rose-600/12 text-rose-800 dark:border-rose-400/30 dark:bg-rose-400/15 dark:text-rose-200"
+                        : "border-amber-600/30 bg-amber-600/10 text-amber-800 dark:border-amber-400/30 dark:bg-amber-400/12 dark:text-amber-200",
+                    )}
+                  >
+                    <AlertTriangle className="h-2.5 w-2.5" />
+                    Color shift: {qa.colorShiftSeverity}
+                  </span>
+                )}
               </div>
             )}
             {qa.reasons.length > 0 && (
@@ -478,6 +537,13 @@ export function ImageCompareCard({
               />
             </CollapsibleTrigger>
             <CollapsibleContent className="bento-inset mt-2 space-y-2 rounded-2xl p-3.5 text-[11px]">
+              {resolvedPresetSpec && (
+                <p className="text-muted-foreground">
+                  <strong className="text-foreground">Backdrop preset:</strong>{" "}
+                  {resolvedPresetSpec.label}
+                  {pair.backdropReason ? ` — ${pair.backdropReason}` : ""}
+                </p>
+              )}
               {pair.modelNotes && (
                 <p className="text-muted-foreground">
                   <strong className="text-foreground">Model note:</strong> {pair.modelNotes}

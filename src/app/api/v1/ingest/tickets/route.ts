@@ -483,6 +483,7 @@ export async function POST(request: Request) {
       price: metadata.price,
       quantity: metadata.quantity,
       sceneStyle: metadata.sceneStyle,
+      backdropPreset: metadata.backdropPreset,
       secondShotMode: metadata.secondShotMode,
       customInstructions: metadata.customInstructions,
       postDeqxInternalNote: metadata.postDeqxInternalNote,

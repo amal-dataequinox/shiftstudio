@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { z } from "zod";
+import { BACKDROP_PRESET_IDS, type BackdropPresetId } from "./ai-queue/types";
 import {
   decryptSecret,
   encryptSecret,
@@ -66,6 +67,8 @@ export interface StudioConfig {
   geminiImageModelPro: string;
   geminiValidatorModel: string;
   aiSkipValidation: boolean;
+  defaultBackdropPreset: BackdropPresetId;
+  aiAutoRetryOnFidelityFail: boolean;
 
   // Real-time DEQX Push Ingest & async worker
   ingestAutoMirrorUrls: boolean;
@@ -207,6 +210,14 @@ export function getDefaultStudioConfig(): StudioConfig {
       process.env.GEMINI_VALIDATOR_MODEL?.trim() || "gemini-3.5-flash",
     aiSkipValidation:
       process.env.AI_SKIP_VALIDATION?.trim().toLowerCase() === "true",
+    defaultBackdropPreset: (() => {
+      const raw = process.env.AI_DEFAULT_BACKDROP_PRESET?.trim();
+      return raw && (BACKDROP_PRESET_IDS as readonly string[]).includes(raw)
+        ? (raw as BackdropPresetId)
+        : "auto";
+    })(),
+    aiAutoRetryOnFidelityFail:
+      process.env.AI_AUTO_RETRY_ON_FIDELITY_FAIL?.trim().toLowerCase() !== "false",
 
     ingestAutoMirrorUrls:
       process.env.INGEST_AUTO_MIRROR_URLS?.trim().toLowerCase() !== "false",
@@ -327,6 +338,8 @@ export const UpdateStudioSettingsSchema = z.object({
       geminiImageModelPro: z.string().trim().min(2).max(120).optional(),
       geminiValidatorModel: z.string().trim().min(2).max(120).optional(),
       aiSkipValidation: z.boolean().optional(),
+      defaultBackdropPreset: z.enum(BACKDROP_PRESET_IDS).optional(),
+      aiAutoRetryOnFidelityFail: z.boolean().optional(),
 
       ingestAutoMirrorUrls: z.boolean().optional(),
       ingestMaxConcurrency: z.number().int().min(1).max(6).optional(),

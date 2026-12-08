@@ -28,6 +28,7 @@ import { useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { PageHeader } from "@/components/admin/PageHeader";
+import { BackdropPresetSelect } from "@/components/admin/ai-queue/BackdropPresetSelect";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -42,6 +43,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
+import { mapBackdropPresetToLegacySceneStyle } from "@/lib/ai-queue/backdrop-presets";
 import type { StorefrontSyncMode } from "@/lib/ai-queue/types";
 import { apiJson } from "@/lib/api-client";
 import { formatRelativeTime } from "@/lib/format";
@@ -431,6 +433,12 @@ function SettingsContent() {
                   geminiImageModel: cfg.geminiImageModel,
                   geminiImageModelPro: cfg.geminiImageModelPro,
                   geminiValidatorModel: cfg.geminiValidatorModel,
+                  defaultBackdropPreset: cfg.defaultBackdropPreset,
+                  batchSceneStyle: mapBackdropPresetToLegacySceneStyle(
+                    cfg.defaultBackdropPreset,
+                    "auto",
+                  ),
+                  aiAutoRetryOnFidelityFail: cfg.aiAutoRetryOnFidelityFail,
                   aiSkipValidation: cfg.aiSkipValidation,
                 },
                 ...(secretInputs.geminiApiKey.trim()
@@ -498,21 +506,58 @@ function SettingsContent() {
                   onChange={(e) => patchCfg({ geminiValidatorModel: e.target.value })}
                   className="font-mono text-xs"
                 />
-                <p className="text-[10px] text-muted-foreground">7-check QA + draft JSON</p>
+                <p className="text-[10px] text-muted-foreground">Visual lock, QA &amp; draft JSON</p>
               </div>
             </div>
 
-            <div className="flex items-center justify-between gap-3 rounded-xl border border-border/60 bg-muted/25 px-4 py-3">
-              <div>
-                <p className="text-xs font-medium">Skip Gemini Vision QA step</p>
-                <p className="text-[11px] text-muted-foreground">
-                  Only runs fast binary/resolution check (faster generation, lower token usage).
-                </p>
-              </div>
-              <Switch
-                checked={cfg.aiSkipValidation}
-                onCheckedChange={(v) => patchCfg({ aiSkipValidation: v })}
+            <div className="space-y-1.5">
+              <Label htmlFor="default-backdrop">Default Editorial Backdrop</Label>
+              <BackdropPresetSelect
+                id="default-backdrop"
+                value={cfg.defaultBackdropPreset ?? "auto"}
+                onValueChange={(val) =>
+                  patchCfg({
+                    defaultBackdropPreset: val,
+                    batchSceneStyle: mapBackdropPresetToLegacySceneStyle(val, "auto"),
+                  })
+                }
+                triggerClassName="text-xs"
               />
+              <p className="text-[11px] text-muted-foreground">
+                Used automatically for all incoming DEQX Push API tickets, imports, and manual jobs.{" "}
+                <strong className="text-foreground">Smart Auto</strong> pairs each garment category and detected dress color with a high-contrast background while keeping calibrated 5500K neutral lighting on the fabric.
+              </p>
+            </div>
+
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between gap-3 rounded-xl border border-border/60 bg-muted/25 px-4 py-3">
+                <div>
+                  <p className="text-xs font-medium">
+                    Auto-retry once on color, pattern, or fabric drift
+                  </p>
+                  <p className="text-[11px] text-muted-foreground">
+                    If Vision QA detects dye shift, altered motifs, or weave mismatch (and elapsed time is under 28s), automatically regenerates once with stricter correction instructions and keeps the higher-scoring shot.
+                  </p>
+                </div>
+                <Switch
+                  checked={cfg.aiAutoRetryOnFidelityFail !== false}
+                  disabled={cfg.aiSkipValidation}
+                  onCheckedChange={(v) => patchCfg({ aiAutoRetryOnFidelityFail: v })}
+                />
+              </div>
+
+              <div className="flex items-center justify-between gap-3 rounded-xl border border-border/60 bg-muted/25 px-4 py-3">
+                <div>
+                  <p className="text-xs font-medium">Skip Gemini Vision QA step</p>
+                  <p className="text-[11px] text-muted-foreground">
+                    Only runs fast binary/resolution check (faster generation, lower token usage, disables automatic fidelity retry).
+                  </p>
+                </div>
+                <Switch
+                  checked={cfg.aiSkipValidation}
+                  onCheckedChange={(v) => patchCfg({ aiSkipValidation: v })}
+                />
+              </div>
             </div>
 
             <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-border/50">

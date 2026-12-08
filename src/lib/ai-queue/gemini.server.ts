@@ -1,5 +1,9 @@
 import zlib from "node:zlib";
 import { z } from "zod";
+import {
+  getBackdropPresetSpec,
+  inferGarmentVisualLockFromText,
+} from "./backdrop-presets";
 import type { CategoryProfile, SizeProfile } from "./category-router";
 import {
   MIN_GENERATED_IMAGE_BYTES,
@@ -18,7 +22,9 @@ import {
   type CatalogCategoryRef,
   type CatalogCollectionRef,
   type CatalogProductDraft,
+  type GarmentVisualLock,
   type PairValidationResult,
+  type ResolvedBackdropPresetId,
   type ResolvedSceneStyle,
   type ShotAngle,
 } from "./types";
@@ -87,11 +93,12 @@ function pngChunk(type: string, data: Uint8Array): Uint8Array {
 
 /**
  * Generates a valid 600x800 (3:4 portrait, >= 512px) editorial mock PNG with
- * distinct styling for `kerala_heritage` vs `neutral_studio` and shot angle.
+ * distinct styling per Mahalekshmi-inspired `backdropPreset` (or legacy `sceneStyle`).
  */
 export function createDeterministicStudioPng(params: {
   seed: string;
   sceneStyle: ResolvedSceneStyle;
+  backdropPreset?: ResolvedBackdropPresetId;
   angle: ShotAngle;
   width?: number;
   height?: number;
@@ -107,9 +114,15 @@ export function createDeterministicStudioPng(params: {
   const baseR = 55 + (Math.abs(hash) % 105);
   const baseG = 45 + (Math.abs(hash >> 8) % 90);
   const baseB = 60 + (Math.abs(hash >> 16) % 105);
-  const isHeritage = params.sceneStyle === "kerala_heritage";
+  const resolvedPreset = params.backdropPreset
+    ? getBackdropPresetSpec(params.backdropPreset)
+    : params.sceneStyle === "kerala_heritage"
+      ? getBackdropPresetSpec("nalukettu_courtyard")
+      : getBackdropPresetSpec("neutral_studio");
+  const isHeritage = resolvedPreset.legacySceneStyle === "kerala_heritage";
   const isClose = params.angle === "midshot_detail";
   const isBack = params.angle === "back";
+  const { wall, floor, accent } = resolvedPreset.mockRgb;
 
   const stride = 1 + width * 3;
   const raw = new Uint8Array(stride * height);
@@ -122,36 +135,29 @@ export function createDeterministicStudioPng(params: {
       const nx = x / width;
       const px = row + 1 + x * 3;
 
-      // Background
-      let r = isHeritage ? 236 - Math.round(ny * 22) : 244 - Math.round(ny * 14);
-      let g = isHeritage ? 226 - Math.round(ny * 24) : 242 - Math.round(ny * 14);
-      let b = isHeritage ? 208 - Math.round(ny * 28) : 238 - Math.round(ny * 14);
+      // Preset-matched background gradient
+      let r = Math.max(0, Math.min(255, wall[0] - Math.round(ny * 16)));
+      let g = Math.max(0, Math.min(255, wall[1] - Math.round(ny * 16)));
+      let b = Math.max(0, Math.min(255, wall[2] - Math.round(ny * 16)));
 
-      if (isHeritage) {
-        // Soft teakwood side pillar
+      if (resolvedPreset.id !== "neutral_studio") {
+        // Subtle architectural side pillars / doorway framing
         if (nx < 0.14 || nx > 0.86) {
-          r = 92;
-          g = 64;
-          b = 46;
+          r = accent[0];
+          g = accent[1];
+          b = accent[2];
         } else if (ny > 0.82) {
-          // Warm cream marble floor
-          r = 224;
-          g = 216;
-          b = 202;
-        }
-        // Subtle brass nilavilakku lamp glow on right
-        const lampDist = Math.hypot((nx - 0.78) * 1.4, ny - 0.56);
-        if (lampDist < 0.08) {
-          r = Math.min(255, r + Math.round((0.08 - lampDist) * 280));
-          g = Math.min(255, g + Math.round((0.08 - lampDist) * 210));
+          r = floor[0];
+          g = floor[1];
+          b = floor[2];
         }
       } else if (ny > 0.86) {
         // Subtle studio floor shadow
         const distCenter = Math.abs(nx - 0.5);
         if (distCenter < 0.22 && ny < 0.91) {
-          r -= 20;
-          g -= 20;
-          b -= 20;
+          r = Math.max(0, r - 20);
+          g = Math.max(0, g - 20);
+          b = Math.max(0, b - 20);
         }
       }
 
@@ -241,6 +247,143 @@ export function createDeterministicStudioPng(params: {
   return out;
 }
 
+// ---------- 0. PRE-GENERATION GARMENT VISUAL LOCK (FAST VISION + HEURISTIC FALLBACK) ----------
+
+const RawVisualLockSchema = z.object({
+  primaryColorName: z.string().trim().min(1).max(80),
+  primaryColorHex: z
+    .string()
+    .trim()
+    .regex(/^#[0-9a-fA-F]{6}$/)
+    .catch("#808080"),
+  secondaryColorName: z.string().trim().max(80).nullable().optional().default(null),
+  secondaryColorHex: z
+    .string()
+    .trim()
+    .regex(/^#[0-9a-fA-F]{6}$/)
+    .nullable()
+    .optional()
+    .catch(null),
+  borderColorName: z.string().trim().max(100).nullable().optional().default(null),
+  colorLuminance: z
+    .enum(["very_light", "light_pastel", "mid_tone", "vibrant_rich", "dark"])
+    .catch("mid_tone"),
+  colorTemperature: z.enum(["warm", "cool", "neutral"]).catch("neutral"),
+  fabricTypeAndFinish: z.string().trim().min(2).max(200),
+  sheerness: z.enum(["opaque", "semi_sheer", "sheer_organza"]).catch("opaque"),
+  patternAndMotifs: z.string().trim().min(2).max(320),
+  structuralDetails: z.string().trim().min(2).max(320),
+  hasVisibleBlouseOrInner: z.boolean().optional().default(false),
+  recommendedBlouseNote: z.string().trim().max(200).nullable().optional().default(null),
+});
+
+/**
+ * Stage 0: Inspects 1–3 raw source garment photos with Gemini Flash (8s hard timeout)
+ * to extract true color hexes, luminance, temperature, sheerness, fabric finish, and
+ * motif details for high-contrast backdrop routing & strict zero-drift prompting.
+ * Always falls back silently to `inferGarmentVisualLockFromText` on mock/timeout/error.
+ */
+export async function analyzeRawGarmentVisualLock(params: {
+  provider: "gemini" | "mock";
+  apiKey?: string | null;
+  analyzerModel?: string;
+  title?: string | null;
+  productCategory: string;
+  description?: string | null;
+  attributes?: string[];
+  rawImages: LoadedImage[];
+  fetchImpl?: typeof fetch;
+  timeoutMs?: number;
+}): Promise<GarmentVisualLock> {
+  const heuristic = inferGarmentVisualLockFromText({
+    title: params.title,
+    productCategory: params.productCategory,
+    attributes: params.attributes,
+    description: params.description,
+  });
+
+  const apiKey = params.apiKey?.trim();
+  if (params.provider !== "gemini" || !apiKey || params.rawImages.length === 0) {
+    return heuristic;
+  }
+
+  const model = (params.analyzerModel || DEFAULT_VALIDATOR_MODEL).replace(/^models\//, "");
+  const fetchImpl = params.fetchImpl ?? fetch;
+  const parts: Array<Record<string, unknown>> = [];
+  params.rawImages.slice(0, 3).forEach((img, idx) => {
+    parts.push({ text: `Raw garment photo ${idx + 1}:` });
+    parts.push({
+      inlineData: {
+        mimeType: img.mimeType,
+        data: bytesToBase64(img.bytes),
+      },
+    });
+  });
+
+  parts.push({
+    text: [
+      "Inspect the REAL garment(s) in the photo(s) above (ignore hanger, mannequin, bedsheet, floor, white cutout background).",
+      `Title hint: ${params.title || "n/a"} | Category hint: ${params.productCategory}`,
+      "Be brutally accurate about ACTUAL visible garment colors, matte vs sheen finish, sheerness, borders, motifs, sleeves, neckline, and whether a stitched blouse/inner top is visibly photographed.",
+      "Classify colorLuminance strictly:",
+      '- "very_light": pure white, off-white, ivory, cream, unbleached kasavu cotton',
+      '- "light_pastel": champagne, beige, pale peach, blush/baby pink, powder/mist blue, lavender, pastel mint/pista',
+      '- "mid_tone": olive, mauve, medium grey, dusty rose, muted sage, taupe',
+      '- "vibrant_rich": scarlet/crimson red, rani pink, magenta, burnt orange, mustard yellow, turquoise, teal, peacock blue, royal blue, emerald',
+      '- "dark": jet black, charcoal, navy blue, deep plum, royal purple, dark wine, maroon, bottle green, espresso brown',
+      "If folded saree with NO visible stitched blouse, set hasVisibleBlouseOrInner=false and recommendedBlouseNote to a modest plain classic short-sleeve or elbow-sleeve unembellished blouse color-matched to the border or body.",
+      "Return ONLY valid JSON matching:",
+      '{"primaryColorName":"","primaryColorHex":"#RRGGBB","secondaryColorName":null,"secondaryColorHex":null,"borderColorName":null,"colorLuminance":"mid_tone","colorTemperature":"neutral","fabricTypeAndFinish":"","sheerness":"opaque","patternAndMotifs":"","structuralDetails":"","hasVisibleBlouseOrInner":false,"recommendedBlouseNote":null}',
+    ].join("\n"),
+  });
+
+  try {
+    const res = await fetchImpl(
+      `${GEMINI_API_BASE}/models/${encodeURIComponent(model)}:generateContent`,
+      {
+        method: "POST",
+        signal: AbortSignal.timeout(params.timeoutMs ?? 8000),
+        headers: {
+          "Content-Type": "application/json",
+          "x-goog-api-key": apiKey,
+        },
+        body: JSON.stringify({
+          contents: [{ role: "user", parts }],
+          generationConfig: {
+            responseMimeType: "application/json",
+            temperature: 0.1,
+          },
+        }),
+      },
+    );
+    if (!res.ok) return heuristic;
+
+    const payload = (await res.json()) as GeminiResponsePayload;
+    const rawJsonText =
+      payload.candidates?.[0]?.content?.parts?.find((p) => p.text)?.text ?? "";
+    const parsed = RawVisualLockSchema.parse(JSON.parse(stripJsonCodeFence(rawJsonText)));
+    return {
+      primaryColorName: parsed.primaryColorName,
+      primaryColorHex: parsed.primaryColorHex.toUpperCase(),
+      secondaryColorName: parsed.secondaryColorName || null,
+      secondaryColorHex: parsed.secondaryColorHex ? parsed.secondaryColorHex.toUpperCase() : null,
+      borderColorName: parsed.borderColorName || null,
+      colorLuminance: parsed.colorLuminance,
+      colorTemperature: parsed.colorTemperature,
+      fabricTypeAndFinish: parsed.fabricTypeAndFinish,
+      sheerness: parsed.sheerness,
+      patternAndMotifs: parsed.patternAndMotifs,
+      structuralDetails: parsed.structuralDetails,
+      hasVisibleBlouseOrInner: Boolean(parsed.hasVisibleBlouseOrInner),
+      recommendedBlouseNote: parsed.recommendedBlouseNote || null,
+      source: "gemini_vision",
+      analyzedAt: new Date().toISOString(),
+    };
+  } catch {
+    return heuristic;
+  }
+}
+
 // ---------- 1. IMAGE GENERATION (GEMINI + MOCK) ----------
 
 export interface GenerateCatalogImageParams {
@@ -250,8 +393,11 @@ export interface GenerateCatalogImageParams {
   modelId: string;
   angle: ShotAngle;
   sceneStyle: ResolvedSceneStyle;
+  backdropPreset?: ResolvedBackdropPresetId;
   aspectRatio: "3:4";
   positivePrompt: string;
+  systemInstruction?: string;
+  temperature?: number;
   primaryImage: LoadedImage;
   rawReferenceImages: LoadedImage[];
   shot1ConsistencyAnchor?: LoadedImage | null;
@@ -326,9 +472,11 @@ export async function generateCatalogImage(
   signal: AbortSignal,
 ): Promise<GeneratedCatalogImageResult> {
   if (params.provider === "mock") {
+    const presetLabel = params.backdropPreset ?? params.sceneStyle;
     const bytes = createDeterministicStudioPng({
-      seed: `${params.ticketId}:${params.sceneStyle}:${params.modelId}`,
+      seed: `${params.ticketId}:${presetLabel}:${params.modelId}`,
       sceneStyle: params.sceneStyle,
+      backdropPreset: params.backdropPreset,
       angle: params.angle,
     });
     return {
@@ -336,7 +484,7 @@ export async function generateCatalogImage(
       mimeType: "image/png",
       providerId: "mock",
       modelId: `mock(${params.modelId})`,
-      modelNotes: `Deterministic 600×800 mock studio preview (${params.sceneStyle}, ${params.angle}). Switch AI Provider to Gemini in API Keys & Settings for photorealistic output.`,
+      modelNotes: `Deterministic 600×800 mock studio preview (${presetLabel}, ${params.angle}). Switch AI Provider to Gemini in API Keys & Settings for photorealistic output.`,
     };
   }
 
@@ -350,7 +498,7 @@ export async function generateCatalogImage(
 
   const fetchImpl = params.fetchImpl ?? fetch;
   const parts: Array<Record<string, unknown>> = [
-    { text: `Image 1 (PRIMARY raw garment photo for ${params.angle.toUpperCase()} view):` },
+    { text: `Image 1 (PRIMARY raw garment photo — GROUND TRUTH for color, fabric & design — ${params.angle.toUpperCase()} view):` },
     {
       inlineData: {
         mimeType: params.primaryImage.mimeType,
@@ -373,7 +521,7 @@ export async function generateCatalogImage(
 
   if (params.shot1ConsistencyAnchor) {
     parts.push({
-      text: "MODEL & SCENE CONSISTENCY ANCHOR (Previously generated SHOT 1 — match this exact human model's face, hair, build, footwear/jewelry, background interior/backdrop, and lighting, while keeping true garment fabric/color from the raw product photos above):",
+      text: "MODEL & SCENE CONSISTENCY ANCHOR (Previously generated SHOT 1 — match this exact human model's face, hair, build, minimal jewelry/footwear, background architecture, and lighting, while ALWAYS deferring to RAW product photos above for true fabric color, weave, and fine motifs):",
     });
     parts.push({
       inlineData: {
@@ -388,13 +536,31 @@ export async function generateCatalogImage(
   const cleanModel = params.modelId.replace(/^models\//, "");
   const endpoint = `${GEMINI_API_BASE}/models/${encodeURIComponent(cleanModel)}:generateContent`;
 
-  const callEndpoint = async (includeImageConfig: boolean) => {
+  const callEndpoint = async (flags: {
+    includeImageConfig: boolean;
+    includeSystemInstruction: boolean;
+    includeTemperature: boolean;
+  }): Promise<GeneratedCatalogImageResult> => {
     const generationConfig: Record<string, unknown> = {
       responseModalities: ["TEXT", "IMAGE"],
     };
-    if (includeImageConfig) {
+    if (flags.includeImageConfig) {
       generationConfig.imageConfig = { aspectRatio: params.aspectRatio };
     }
+    if (flags.includeTemperature) {
+      generationConfig.temperature = params.temperature ?? 0.2;
+    }
+
+    const requestBody: Record<string, unknown> = {
+      contents: [{ role: "user", parts }],
+      generationConfig,
+    };
+    if (flags.includeSystemInstruction && params.systemInstruction?.trim()) {
+      requestBody.systemInstruction = {
+        parts: [{ text: params.systemInstruction.trim() }],
+      };
+    }
+
     const res = await fetchImpl(endpoint, {
       method: "POST",
       signal,
@@ -402,10 +568,7 @@ export async function generateCatalogImage(
         "Content-Type": "application/json",
         "x-goog-api-key": apiKey,
       },
-      body: JSON.stringify({
-        contents: [{ role: "user", parts }],
-        generationConfig,
-      }),
+      body: JSON.stringify(requestBody),
     });
 
     const rawText = await res.text();
@@ -418,12 +581,33 @@ export async function generateCatalogImage(
 
     if (!res.ok) {
       const apiMsg = parsed?.error?.message || rawText.slice(0, 300) || `HTTP ${res.status}`;
-      if (
-        includeImageConfig &&
-        res.status === 400 &&
-        /imageConfig|aspectRatio|Unknown name/i.test(apiMsg)
-      ) {
-        return callEndpoint(false);
+      if (res.status === 400) {
+        const nextFlags = { ...flags };
+        let stripped = false;
+        if (
+          nextFlags.includeSystemInstruction &&
+          /systemInstruction|system_instruction|Developer instruction is not enabled/i.test(apiMsg)
+        ) {
+          nextFlags.includeSystemInstruction = false;
+          stripped = true;
+        }
+        if (
+          nextFlags.includeTemperature &&
+          /\btemperature\b/i.test(apiMsg)
+        ) {
+          nextFlags.includeTemperature = false;
+          stripped = true;
+        }
+        if (
+          nextFlags.includeImageConfig &&
+          /imageConfig|aspectRatio|Unknown name/i.test(apiMsg)
+        ) {
+          nextFlags.includeImageConfig = false;
+          stripped = true;
+        }
+        if (stripped) {
+          return callEndpoint(nextFlags);
+        }
       }
       throw new ProviderRequestError(
         `Gemini API error [${res.status}] (${cleanModel}): ${apiMsg}`,
@@ -438,14 +622,22 @@ export async function generateCatalogImage(
     return extractImageFromGeminiPayload(parsed, cleanModel);
   };
 
-  return callEndpoint(true);
+  return callEndpoint({
+    includeImageConfig: true,
+    includeSystemInstruction: Boolean(params.systemInstruction?.trim()),
+    includeTemperature: true,
+  });
 }
 
-// ---------- 2. TWO-STAGE VISION QA ----------
+// ---------- 2. TWO-STAGE MULTI-REFERENCE VISION QA ----------
 
 const VisionQaSchema = z.object({
   score: z.number().min(0).max(100),
   criticalFailure: z.boolean().default(false),
+  colorShiftSeverity: z
+    .enum(["none", "minor", "noticeable", "severe"])
+    .optional()
+    .catch("none"),
   summary: z.string().max(400).default(""),
   reasons: z.array(z.string().max(240)).max(12).default([]),
   checks: z.object({
@@ -456,6 +648,7 @@ const VisionQaSchema = z.object({
     fabricTextureMatch: z.boolean(),
     noHallucinatedObjects: z.boolean(),
     backgroundCleanliness: z.boolean(),
+    backgroundContrastOk: z.boolean().optional().default(true),
   }),
 });
 
@@ -466,12 +659,15 @@ export async function validateGeneratedCatalogImage(params: {
   skipValidation?: boolean;
   brandName?: string;
   rawImage: LoadedImage;
+  rawReferenceImages?: LoadedImage[];
   generatedBytes: Uint8Array;
   declaredMimeType: string;
   productCategory: string;
   garmentAttributes: string[];
+  visualLock?: GarmentVisualLock | null;
   angle: ShotAngle;
   sceneStyle: ResolvedSceneStyle;
+  backdropPreset?: ResolvedBackdropPresetId | null;
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
 }): Promise<PairValidationResult> {
@@ -514,11 +710,15 @@ export async function validateGeneratedCatalogImage(params: {
 
   if (params.provider === "mock") {
     const score = params.angle === "cover" ? 92 : 89;
+    const presetName = params.backdropPreset
+      ? getBackdropPresetSpec(params.backdropPreset).shortLabel
+      : params.sceneStyle;
     return {
       status: "passed",
       score,
       criticalFailure: false,
-      summary: `Mock QA passed (${dimensions!.width}×${dimensions!.height} PNG, ${params.sceneStyle}).`,
+      colorShiftSeverity: "none",
+      summary: `Mock QA passed (${dimensions!.width}×${dimensions!.height} PNG, ${presetName}).`,
       reasons: [],
       checks: {
         anatomyAndLimbs: true,
@@ -528,6 +728,7 @@ export async function validateGeneratedCatalogImage(params: {
         fabricTextureMatch: true,
         noHallucinatedObjects: true,
         backgroundCleanliness: true,
+        backgroundContrastOk: true,
       },
       validatorModel: "mock-validator",
       mimeType: detectedMime,
@@ -556,22 +757,66 @@ export async function validateGeneratedCatalogImage(params: {
 
   const model = (params.validatorModel || DEFAULT_VALIDATOR_MODEL).replace(/^models\//, "");
   const fetchImpl = params.fetchImpl ?? fetch;
-  const backdropExpectation =
-    params.sceneStyle === "kerala_heritage"
-      ? "Intentional warm traditional Kerala heritage home interior (carved dark teak pillar/cabinet, textured plaster wall, brass oil lamp, marble floor) IS the desired backdrop — mark backgroundCleanliness=true if refined and completely replaces the raw photo's shop floor/bedsheet/hanger."
-      : "Clean uncluttered matte neutral studio cyclorama IS the desired backdrop — mark backgroundCleanliness=true if raw photo clutter/hanger/floor is completely gone.";
+  const presetSpec = params.backdropPreset
+    ? getBackdropPresetSpec(params.backdropPreset)
+    : params.sceneStyle === "kerala_heritage"
+      ? getBackdropPresetSpec("nalukettu_courtyard")
+      : getBackdropPresetSpec("neutral_studio");
+
+  const lockHint = params.visualLock
+    ? `Locked raw garment reference: primary=${params.visualLock.primaryColorName} (${params.visualLock.primaryColorHex}), border=${params.visualLock.borderColorName ?? "n/a"}, fabric=${params.visualLock.fabricTypeAndFinish} (${params.visualLock.sheerness}), motifs=${params.visualLock.patternAndMotifs}`
+    : "";
 
   const qaPrompt = [
-    `You are an e-commerce garment fidelity QA inspector for ${params.brandName || "StepNStyle"}.`,
-    "Compare Image A (RAW real product photograph) against Image B (AI-generated on-model catalog photograph).",
-    `Category: ${params.productCategory} | Shot: ${params.angle}`,
+    `You are a STRICT luxury textile fidelity QA inspector for ${params.brandName || "StepNStyle"}.`,
+    "Compare the RAW real product photograph(s) against the FINAL AI-GENERATED on-model catalog photograph.",
+    `Category: ${params.productCategory} | Shot: ${params.angle} | Target Backdrop: ${presetSpec.label}`,
     `Expected attributes: ${params.garmentAttributes.slice(0, 12).join("; ") || "match raw photo"}`,
-    `Backdrop rubric: ${backdropExpectation}`,
+    ...(lockHint ? [lockHint] : []),
+    `Backdrop rubric: ${presetSpec.qaRubric}`,
+    "",
+    "Strict grading criteria:",
+    "- garmentColorMatch: FALSE if dye hue shifted (e.g. ivory turned yellow, navy turned black, rani pink turned red, pastel tinted by red/green/amber ambient light, or noticeably faded/oversaturated).",
+    "- patternPreservation: FALSE if border motifs, zari/kasavu width, stripe/check pitch, embroidery placement, or print shapes were altered, simplified, invented, or dropped.",
+    "- fabricTextureMatch: FALSE if matte cotton looks like shiny satin, sheer organza turned opaque, or authentic slub/brocade/embroidery texture was wiped smooth.",
+    "- structuralDetails: FALSE if sleeves were removed/shortened, neckline changed, buttons/placket count changed, or hem cut was altered.",
+    "- noHallucinatedObjects: FALSE if there are unsolicited handbags, sunglasses, watches, tattoos, cars, famous landmarks (e.g. Eiffel Tower), watermarks, leftover hangers/mannequins/tags, or bouquets blocking the dress.",
+    "- backgroundContrastOk: FALSE if the garment disappears into the background (e.g. white/ivory dress blending into a white/cream wall, or black dress lost in a black corner).",
+    "- colorShiftSeverity: 'none' | 'minor' | 'noticeable' | 'severe'.",
     "",
     "Return ONLY valid JSON matching this exact shape:",
-    '{"score": 0-100, "criticalFailure": boolean, "summary": "1 concise sentence", "reasons": ["up to 4 short bullet strings if any defect"], "checks": {"anatomyAndLimbs": boolean, "garmentColorMatch": boolean, "patternPreservation": boolean, "structuralDetails": boolean, "fabricTextureMatch": boolean, "noHallucinatedObjects": boolean, "backgroundCleanliness": boolean}}',
-    "Set criticalFailure=true only for obvious severe defects (wrong garment/color, distorted extra fingers/limbs, leftover hanger/tags/bedsheet, watermarks, or severe artifacts).",
+    '{"score": 0-100, "criticalFailure": boolean, "colorShiftSeverity": "none"|"minor"|"noticeable"|"severe", "summary": "1 concise sentence", "reasons": ["up to 4 specific actionable defects to fix if any"], "checks": {"anatomyAndLimbs": boolean, "garmentColorMatch": boolean, "patternPreservation": boolean, "structuralDetails": boolean, "fabricTextureMatch": boolean, "noHallucinatedObjects": boolean, "backgroundCleanliness": boolean, "backgroundContrastOk": boolean}}',
+    "Set criticalFailure=true for wrong garment/color shift, altered design/motifs, distorted fingers/limbs, leftover hanger/tags/bedsheet, or watermarks.",
   ].join("\n");
+
+  const qaParts: Array<Record<string, unknown>> = [
+    { text: "RAW source garment photo 1 (primary):" },
+    {
+      inlineData: {
+        mimeType: params.rawImage.mimeType,
+        data: bytesToBase64(params.rawImage.bytes),
+      },
+    },
+  ];
+  (params.rawReferenceImages ?? []).slice(0, 2).forEach((ref, idx) => {
+    qaParts.push({ text: `RAW source garment photo ${idx + 2} (extra angle/detail):` });
+    qaParts.push({
+      inlineData: {
+        mimeType: ref.mimeType,
+        data: bytesToBase64(ref.bytes),
+      },
+    });
+  });
+  qaParts.push(
+    { text: "FINAL AI-GENERATED on-model catalog photo (evaluate against RAW photos above):" },
+    {
+      inlineData: {
+        mimeType: detectedMime!,
+        data: bytesToBase64(params.generatedBytes),
+      },
+    },
+    { text: qaPrompt },
+  );
 
   try {
     const res = await fetchImpl(
@@ -584,28 +829,7 @@ export async function validateGeneratedCatalogImage(params: {
           "x-goog-api-key": apiKey,
         },
         body: JSON.stringify({
-          contents: [
-            {
-              role: "user",
-              parts: [
-                { text: "Image A (RAW source garment photo):" },
-                {
-                  inlineData: {
-                    mimeType: params.rawImage.mimeType,
-                    data: bytesToBase64(params.rawImage.bytes),
-                  },
-                },
-                { text: "Image B (AI-generated catalog photo):" },
-                {
-                  inlineData: {
-                    mimeType: detectedMime!,
-                    data: bytesToBase64(params.generatedBytes),
-                  },
-                },
-                { text: qaPrompt },
-              ],
-            },
-          ],
+          contents: [{ role: "user", parts: qaParts }],
           generationConfig: {
             responseMimeType: "application/json",
             temperature: 0.1,
@@ -628,27 +852,39 @@ export async function validateGeneratedCatalogImage(params: {
       .filter(([, ok]) => !ok)
       .map(([k]) => k);
 
+    const fidelityHardFail =
+      !parsedQa.checks.garmentColorMatch ||
+      !parsedQa.checks.patternPreservation ||
+      !parsedQa.checks.fabricTextureMatch ||
+      parsedQa.colorShiftSeverity === "severe";
+
     let status: PairValidationResult["status"] = "passed";
     if (
       parsedQa.criticalFailure ||
       parsedQa.score < 60 ||
       !parsedQa.checks.anatomyAndLimbs ||
-      !parsedQa.checks.noHallucinatedObjects
+      !parsedQa.checks.noHallucinatedObjects ||
+      fidelityHardFail
     ) {
       status = "failed";
-    } else if (parsedQa.score < 80 || failedKeys.length > 0) {
+    } else if (
+      parsedQa.score < 80 ||
+      failedKeys.length > 0 ||
+      parsedQa.colorShiftSeverity === "noticeable"
+    ) {
       status = "flagged";
     }
 
     return {
       status,
       score: Math.round(parsedQa.score),
-      criticalFailure: parsedQa.criticalFailure,
+      criticalFailure: parsedQa.criticalFailure || fidelityHardFail,
+      colorShiftSeverity: parsedQa.colorShiftSeverity ?? "none",
       summary:
         parsedQa.summary ||
         (status === "passed"
-          ? "Garment fidelity and editorial quality passed QA."
-          : `Flagged for manual review (${failedKeys.join(", ") || "score below 80"}).`),
+          ? "Garment fidelity, color accuracy, and editorial contrast passed QA."
+          : `Requires review (${failedKeys.join(", ") || "score below 80"}).`),
       reasons: parsedQa.reasons,
       checks: parsedQa.checks,
       validatorModel: model,

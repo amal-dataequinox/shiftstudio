@@ -39,8 +39,10 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Progress } from "@/components/ui/progress";
+import { getBackdropPresetSpec } from "@/lib/ai-queue/backdrop-presets";
 import type {
   AiQueueDiagnostics,
+  BackdropPresetId,
   BatchRunRecord,
   CatalogCategoryRef,
   CatalogCollectionRef,
@@ -283,6 +285,7 @@ export function AiQueueClient() {
     ticketId: string,
     opts?: {
       sceneStyle?: SceneStyle;
+      backdropPreset?: BackdropPresetId;
       secondShotMode?: SecondShotMode;
       customInstructions?: string;
       forceShots?: boolean;
@@ -315,6 +318,7 @@ export function AiQueueClient() {
           json: {
             shotIndex: 0,
             sceneStyle: opts?.sceneStyle,
+            backdropPreset: opts?.backdropPreset,
             secondShotMode: opts?.secondShotMode,
             customInstructions: opts?.customInstructions,
             forceRegenerate: opts?.forceShots ?? false,
@@ -336,6 +340,12 @@ export function AiQueueClient() {
 
     await qc.invalidateQueries({ queryKey: ["ai-queue", "list"] });
 
+    // When Smart Auto is active, omit backdropPreset on Shot 2 so it inherits Shot 1's resolved backdrop
+    const shot2Backdrop =
+      opts?.backdropPreset && opts.backdropPreset !== "auto"
+        ? opts.backdropPreset
+        : undefined;
+
     setStep("Generating AI Shot 2 (Same-Model Consistency Anchor)…", 0.68);
     try {
       await apiJson(`/api/ai-queue/tickets/${encId}/shot`, {
@@ -343,6 +353,7 @@ export function AiQueueClient() {
         json: {
           shotIndex: 1,
           sceneStyle: opts?.sceneStyle,
+          backdropPreset: shot2Backdrop,
           secondShotMode: opts?.secondShotMode,
           customInstructions: opts?.customInstructions,
           forceRegenerate: opts?.forceShots ?? false,
@@ -388,6 +399,7 @@ export function AiQueueClient() {
             json: {
               ticketRef: ref,
               sceneStyle: config.sceneStyle,
+              backdropPreset: config.backdropPreset,
               secondShotMode: config.secondShotMode,
               customInstructions: config.customInstructions || undefined,
               postDeqxInternalNote: config.postDeqxInternalNote,
@@ -406,6 +418,7 @@ export function AiQueueClient() {
 
           const finalRec = await runTicketSteps(initRes.record.ticketId, {
             sceneStyle: config.sceneStyle,
+            backdropPreset: config.backdropPreset,
             secondShotMode: config.secondShotMode,
             customInstructions: config.customInstructions || undefined,
             index: i,
@@ -457,6 +470,7 @@ export function AiQueueClient() {
 
       const finalRec = await runTicketSteps(created.record.ticketId, {
         sceneStyle: payload.sceneStyle,
+        backdropPreset: payload.backdropPreset,
         secondShotMode: payload.secondShotMode,
         customInstructions: payload.customInstructions || undefined,
         index: 0,
@@ -496,6 +510,7 @@ export function AiQueueClient() {
     try {
       await runTicketSteps(rec.ticketId, {
         sceneStyle: rec.sceneStyle,
+        backdropPreset: rec.sourcePayload?.backdropPreset,
         secondShotMode: rec.secondShotMode,
       });
       toast.success(`${rec.ticketId} updated.`);
@@ -511,6 +526,7 @@ export function AiQueueClient() {
     shotIndex: 0 | 1,
     opts: {
       sceneStyle: SceneStyle;
+      backdropPreset: BackdropPresetId;
       secondShotMode: SecondShotMode;
       customInstructions: string;
     },
@@ -525,6 +541,7 @@ export function AiQueueClient() {
           json: {
             shotIndex,
             sceneStyle: opts.sceneStyle,
+            backdropPreset: opts.backdropPreset,
             secondShotMode: opts.secondShotMode,
             customInstructions: opts.customInstructions || undefined,
             forceRegenerate: true,
@@ -1209,11 +1226,69 @@ export function AiQueueClient() {
                     <Badge variant="outline" className="text-[10px]">
                       {sourceLabel(selectedRecord.sourceType)}
                     </Badge>
-                    <Badge variant="outline" className="text-[10px]">
-                      {selectedRecord.resolvedSceneStyle === "kerala_heritage"
-                        ? "Hybrid → Kerala Heritage"
-                        : "Hybrid → Neutral Studio"}
-                    </Badge>
+                    {(() => {
+                      const presetId =
+                        selectedRecord.sourcePayload?.resolvedBackdropPreset ??
+                        selectedRecord.comparisonPairs[0]?.backdropPresetUsed ??
+                        null;
+                      if (!presetId) {
+                        return (
+                          <Badge variant="outline" className="text-[10px]">
+                            {selectedRecord.resolvedSceneStyle === "kerala_heritage"
+                              ? "Hybrid → Kerala Heritage"
+                              : "Hybrid → Neutral Studio"}
+                          </Badge>
+                        );
+                      }
+                      const spec = getBackdropPresetSpec(presetId);
+                      const isAuto =
+                        (selectedRecord.sourcePayload?.backdropPreset ?? "auto") === "auto";
+                      return (
+                        <Badge
+                          variant="outline"
+                          title={
+                            selectedRecord.sourcePayload?.backdropReason ??
+                            selectedRecord.comparisonPairs[0]?.backdropReason ??
+                            spec.tagline
+                          }
+                          className="text-[10px] gap-1.5"
+                        >
+                          <span
+                            className="inline-flex shrink-0 items-center -space-x-1"
+                            aria-hidden="true"
+                          >
+                            <span
+                              className="h-2 w-2 rounded-full ring-1 ring-black/20 dark:ring-white/25"
+                              style={{ backgroundColor: spec.swatches[0] }}
+                            />
+                            <span
+                              className="h-2 w-2 rounded-full ring-1 ring-black/20 dark:ring-white/25"
+                              style={{ backgroundColor: spec.swatches[1] }}
+                            />
+                          </span>
+                          {isAuto ? `Auto → ${spec.shortLabel}` : spec.shortLabel}
+                        </Badge>
+                      );
+                    })()}
+                    {selectedRecord.sourcePayload?.garmentVisualLock && (
+                      <Badge
+                        variant="outline"
+                        title={`Color lock: ${selectedRecord.sourcePayload.garmentVisualLock.primaryColorName} (${selectedRecord.sourcePayload.garmentVisualLock.primaryColorHex}) · ${selectedRecord.sourcePayload.garmentVisualLock.fabricTypeAndFinish} · source: ${selectedRecord.sourcePayload.garmentVisualLock.source === "gemini_vision" ? "Gemini Vision" : "Text heuristic"}`}
+                        className="text-[10px] gap-1.5 font-normal"
+                      >
+                        <span
+                          className="h-2.5 w-2.5 shrink-0 rounded-full ring-1 ring-black/20 dark:ring-white/30"
+                          style={{
+                            backgroundColor:
+                              selectedRecord.sourcePayload.garmentVisualLock.primaryColorHex,
+                          }}
+                          aria-hidden="true"
+                        />
+                        <span className="max-w-[140px] truncate">
+                          {selectedRecord.sourcePayload.garmentVisualLock.primaryColorName}
+                        </span>
+                      </Badge>
+                    )}
                     <Badge variant="outline" className="text-[10px]">
                       {selectedRecord.rawImageUrls.length} raw photo
                       {selectedRecord.rawImageUrls.length === 1 ? "" : "s"}
@@ -1345,6 +1420,7 @@ export function AiQueueClient() {
                     }
                     regenerating={regenShotIndex === pair.index}
                     defaultSceneStyle={selectedRecord.sceneStyle}
+                    defaultBackdropPreset={selectedRecord.sourcePayload?.backdropPreset}
                     defaultSecondShotMode={selectedRecord.secondShotMode}
                   />
                 ))}

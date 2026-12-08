@@ -18,6 +18,52 @@ export const SCENE_STYLES = ["auto", "kerala_heritage", "neutral_studio"] as con
 export type SceneStyle = (typeof SCENE_STYLES)[number];
 export type ResolvedSceneStyle = "kerala_heritage" | "neutral_studio";
 
+export const RESOLVED_BACKDROP_PRESET_IDS = [
+  "antique_teak_door",
+  "kerala_temple_stone",
+  "nalukettu_courtyard",
+  "heritage_brick_arch",
+  "vintage_mahogany_salon",
+  "garden_daylight_bokeh",
+  "limestone_terrace",
+  "luxury_marble_lobby",
+  "twilight_marble_atrium",
+  "neutral_studio",
+] as const;
+
+export type ResolvedBackdropPresetId = (typeof RESOLVED_BACKDROP_PRESET_IDS)[number];
+
+export const BACKDROP_PRESET_IDS = ["auto", ...RESOLVED_BACKDROP_PRESET_IDS] as const;
+export type BackdropPresetId = (typeof BACKDROP_PRESET_IDS)[number];
+
+export type GarmentColorLuminance =
+  | "very_light"
+  | "light_pastel"
+  | "mid_tone"
+  | "vibrant_rich"
+  | "dark";
+
+export type GarmentColorTemperature = "warm" | "cool" | "neutral";
+export type GarmentSheerness = "opaque" | "semi_sheer" | "sheer_organza";
+
+export interface GarmentVisualLock {
+  primaryColorName: string;
+  primaryColorHex: string;
+  secondaryColorName: string | null;
+  secondaryColorHex: string | null;
+  borderColorName: string | null;
+  colorLuminance: GarmentColorLuminance;
+  colorTemperature: GarmentColorTemperature;
+  fabricTypeAndFinish: string;
+  sheerness: GarmentSheerness;
+  patternAndMotifs: string;
+  structuralDetails: string;
+  hasVisibleBlouseOrInner: boolean;
+  recommendedBlouseNote: string | null;
+  source: "gemini_vision" | "text_heuristic";
+  analyzedAt: string;
+}
+
 export const SECOND_SHOT_MODES = ["midshot_detail", "back_view"] as const;
 export type SecondShotMode = (typeof SECOND_SHOT_MODES)[number];
 
@@ -46,6 +92,7 @@ export interface ValidationChecks {
   fabricTextureMatch: boolean;
   noHallucinatedObjects: boolean;
   backgroundCleanliness: boolean;
+  backgroundContrastOk?: boolean;
 }
 
 export interface ImageDimensions {
@@ -60,6 +107,7 @@ export interface PairValidationResult {
   summary: string;
   reasons: string[];
   checks: ValidationChecks | null;
+  colorShiftSeverity?: "none" | "minor" | "noticeable" | "severe";
   validatorModel: string | null;
   mimeType: string | null;
   bytes: number | null;
@@ -88,6 +136,9 @@ export interface ImageComparisonPair {
   providerId: "gemini" | "mock" | null;
   modelId: string | null;
   sceneStyleUsed: ResolvedSceneStyle | null;
+  backdropPresetUsed?: ResolvedBackdropPresetId | null;
+  backdropReason?: string | null;
+  fidelityRetryApplied?: boolean;
   usedShot1Anchor: boolean;
   promptUsed: string | null;
   negativePromptUsed: string | null;
@@ -276,6 +327,10 @@ export interface SourcePayloadMeta {
   existingDeqxNoteDetected: boolean;
   ingest?: IngestMeta;
   storefrontSync?: StorefrontSyncMeta | null;
+  backdropPreset?: BackdropPresetId;
+  resolvedBackdropPreset?: ResolvedBackdropPresetId | null;
+  backdropReason?: string | null;
+  garmentVisualLock?: GarmentVisualLock | null;
 }
 
 export interface PendingProductRecord {
@@ -477,6 +532,7 @@ export const ListPendingInputSchema = z.object({
 export const InitDeqxTicketInputSchema = z.object({
   ticketRef: z.string().trim().min(2).max(120),
   sceneStyle: z.enum(SCENE_STYLES).optional().default("auto"),
+  backdropPreset: z.enum(BACKDROP_PRESET_IDS).optional(),
   secondShotMode: z.enum(SECOND_SHOT_MODES).optional().default("midshot_detail"),
   customInstructions: z.string().trim().max(1000).optional(),
   postDeqxInternalNote: z.boolean().optional().default(true),
@@ -493,6 +549,7 @@ export const CreateManualJobInputSchema = z.object({
   price: z.number().min(0).nullable().optional().default(null),
   quantity: z.number().int().min(0).nullable().optional().default(1),
   sceneStyle: z.enum(SCENE_STYLES).optional().default("auto"),
+  backdropPreset: z.enum(BACKDROP_PRESET_IDS).optional(),
   secondShotMode: z.enum(SECOND_SHOT_MODES).optional().default("midshot_detail"),
   customInstructions: z.string().trim().max(1000).optional(),
   sourceType: z.enum(SOURCE_TYPES).optional().default("manual"),
@@ -501,6 +558,7 @@ export const CreateManualJobInputSchema = z.object({
 export const GenerateShotInputSchema = z.object({
   shotIndex: z.union([z.literal(0), z.literal(1)]),
   sceneStyle: z.enum(SCENE_STYLES).optional(),
+  backdropPreset: z.enum(BACKDROP_PRESET_IDS).optional(),
   secondShotMode: z.enum(SECOND_SHOT_MODES).optional(),
   customInstructions: z.string().trim().max(1000).optional(),
   forceRegenerate: z.boolean().optional().default(false),
@@ -735,6 +793,7 @@ export const IngestTicketMetadataSchema = z.object({
     z.number().int().min(0).nullable().optional().default(1),
   ),
   sceneStyle: z.enum(SCENE_STYLES).optional().default("auto"),
+  backdropPreset: z.enum(BACKDROP_PRESET_IDS).optional(),
   secondShotMode: z.enum(SECOND_SHOT_MODES).optional().default("midshot_detail"),
   customInstructions: z.string().trim().max(1000).optional(),
   postDeqxInternalNote: z.boolean().optional().default(false),
