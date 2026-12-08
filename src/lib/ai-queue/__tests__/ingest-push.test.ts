@@ -5,7 +5,10 @@ import { signInternalToken, verifyInternalToken } from "@/lib/crypto.server";
 import { apiKeyHasScope, getDefaultStudioConfig } from "@/lib/settings.server";
 import {
   computeIngestProgress,
+  resolveInternalCallbackCandidates,
+  resolveInternalCallbackOrigin,
   signIngestStepToken,
+  triggerSignedStepCallback,
   verifyIngestStepToken,
 } from "../dispatcher.server";
 import {
@@ -513,5 +516,98 @@ describe("DEQX 3-Step Push API — Atomic Patch, Single-Flight Claim & v2.0 Payl
         }),
       ),
     );
+  });
+
+  it("prefers APP_URL, public requestOrigin, and VERCEL_PROJECT_PRODUCTION_URL ahead of SSO-protected VERCEL_URL", () => {
+    const saved = {
+      SHIFTSTUDIO_INTERNAL_URL: process.env.SHIFTSTUDIO_INTERNAL_URL,
+      APP_URL: process.env.APP_URL,
+      VERCEL_PROJECT_PRODUCTION_URL: process.env.VERCEL_PROJECT_PRODUCTION_URL,
+      VERCEL_URL: process.env.VERCEL_URL,
+      VERCEL_AUTOMATION_BYPASS_SECRET: process.env.VERCEL_AUTOMATION_BYPASS_SECRET,
+    };
+    try {
+      delete process.env.SHIFTSTUDIO_INTERNAL_URL;
+      delete process.env.APP_URL;
+      delete process.env.VERCEL_AUTOMATION_BYPASS_SECRET;
+      process.env.VERCEL_URL = "shiftstudio-abc123-team.vercel.app";
+      process.env.VERCEL_PROJECT_PRODUCTION_URL = "shiftstudio-five.vercel.app";
+
+      // Incoming request on public domain must win over VERCEL_URL
+      assert.equal(
+        resolveInternalCallbackOrigin("https://shiftstudio-five.vercel.app"),
+        "https://shiftstudio-five.vercel.app",
+      );
+      assert.deepEqual(
+        resolveInternalCallbackCandidates("https://shiftstudio-five.vercel.app"),
+        [
+          "https://shiftstudio-five.vercel.app",
+          "https://shiftstudio-abc123-team.vercel.app",
+        ],
+      );
+
+      // Even if incoming request hit the deployment-hash URL without bypass secret, prefer production domain first
+      assert.deepEqual(
+        resolveInternalCallbackCandidates("https://shiftstudio-abc123-team.vercel.app"),
+        [
+          "https://shiftstudio-five.vercel.app",
+          "https://shiftstudio-abc123-team.vercel.app",
+        ],
+      );
+
+      // Explicit APP_URL overrides everything
+      process.env.APP_URL = "https://studio.shiftnstyle.com/";
+      assert.equal(
+        resolveInternalCallbackOrigin("https://shiftstudio-five.vercel.app"),
+        "https://studio.shiftnstyle.com",
+      );
+    } finally {
+      for (const [k, v] of Object.entries(saved)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
+  });
+
+  it("rejects 302 Vercel SSO redirects and HTML 200 pages and falls back to public production origin", async () => {
+    const calls: Array<{ url: string; redirect: RequestRedirect | undefined }> = [];
+    const fakeFetch: typeof fetch = async (input, init) => {
+      const url = String(input);
+      calls.push({ url, redirect: init?.redirect });
+      if (url.startsWith("https://shiftstudio-hash.vercel.app")) {
+        return new Response("", {
+          status: 302,
+          headers: { location: "https://vercel.com/sso-api?url=..." },
+        });
+      }
+      if (url.startsWith("https://html-wall.example.com")) {
+        return new Response("<html>Login</html>", {
+          status: 200,
+          headers: { "content-type": "text/html; charset=utf-8" },
+        });
+      }
+      return new Response(JSON.stringify({ ok: true, accepted: true }), {
+        status: 202,
+        headers: { "content-type": "application/json" },
+      });
+    };
+
+    const ok = await triggerSignedStepCallback({
+      origin: "https://shiftstudio-hash.vercel.app",
+      fallbackOrigins: [
+        "https://html-wall.example.com",
+        "https://shiftstudio-five.vercel.app",
+      ],
+      ticketId: "WHK-SSO-TEST",
+      step: "shot0_and_draft",
+      runNonce: "nonce123",
+      fetchImpl: fakeFetch,
+      markFailedOnExhaustion: false,
+    });
+
+    assert.equal(ok, true);
+    assert.equal(calls.length, 3);
+    assert.ok(calls.every((c) => c.redirect === "manual"));
+    assert.equal(calls[2].url, "https://shiftstudio-five.vercel.app/api/v1/ingest/step");
   });
 });

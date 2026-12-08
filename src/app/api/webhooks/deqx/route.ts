@@ -129,11 +129,26 @@ export async function POST(request: Request) {
         },
       }));
       const origin = (() => {
-        try {
-          return new URL(request.url).origin;
-        } catch {
-          return undefined;
-        }
+        const proto =
+          request.headers.get("x-forwarded-proto")?.split(",")[0]?.trim() ||
+          (() => {
+            try {
+              return new URL(request.url).protocol.replace(":", "");
+            } catch {
+              return "https";
+            }
+          })();
+        const host =
+          request.headers.get("x-forwarded-host")?.split(",")[0]?.trim() ||
+          request.headers.get("host")?.trim() ||
+          (() => {
+            try {
+              return new URL(request.url).host;
+            } catch {
+              return "";
+            }
+          })();
+        return host ? `${proto}://${host}` : undefined;
       })();
       const dispatch = await dispatchIngestTicket({
         ticketId: queued.ticketId,

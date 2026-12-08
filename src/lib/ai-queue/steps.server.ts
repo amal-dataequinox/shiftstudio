@@ -648,7 +648,9 @@ export async function generateSingleShotStep(params: {
         ? params.shotIndex === 1 && !params.forceRegenerate && shot1ResolvedPreset
           ? shot1ResolvedPreset
           : "auto"
-        : params.shotIndex === 1 && !params.sceneStyleOverride && shot1ResolvedPreset
+        : params.shotIndex === 1 &&
+            (!params.sceneStyleOverride || params.sceneStyleOverride === "auto") &&
+            shot1ResolvedPreset
           ? shot1ResolvedPreset
           : params.sceneStyleOverride && params.sceneStyleOverride !== "auto"
             ? "auto"

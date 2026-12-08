@@ -15,6 +15,7 @@ import {
 } from "@/lib/supabase/auth";
 
 export const dynamic = "force-dynamic";
+export const maxDuration = 60;
 
 function getRequestOrigin(request: Request): string {
   const proto =

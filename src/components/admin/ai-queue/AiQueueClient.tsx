@@ -1318,41 +1318,56 @@ export function AiQueueClient() {
                 </div>
 
                 <div className="flex flex-wrap items-center gap-1.5">
-                  {(selectedRecord.status === "QUEUED" ||
-                    selectedRecord.status === "ERROR_AI_GENERATION") && (
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      disabled={retryingAsyncBusy || Boolean(batchProgress?.active)}
-                      onClick={async () => {
-                        setRetryingAsyncBusy(true);
-                        try {
-                          await apiJson(
-                            `/api/v1/ingest/tickets/${encodeURIComponent(selectedRecord.ticketId)}/retry`,
-                            { method: "POST", json: { forceRegenerate: false } },
-                          );
-                          toast.success(
-                            `Queued ${selectedRecord.ticketId} for background AI retry.`,
-                          );
-                          await qc.invalidateQueries({ queryKey: ["ai-queue"] });
-                        } catch (err) {
-                          toast.error(
-                            err instanceof Error ? err.message : "Failed to retry AI job.",
-                          );
-                        } finally {
-                          setRetryingAsyncBusy(false);
-                        }
-                      }}
-                      className="h-8.5 text-xs gap-1.5"
-                    >
-                      {retryingAsyncBusy ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <RefreshCw className="h-3.5 w-3.5 text-[#0b1933] dark:text-[#f4f6fb]" />
-                      )}
-                      Retry AI
-                    </Button>
-                  )}
+                  {(() => {
+                    const lastBeatIso =
+                      selectedRecord.sourcePayload?.ingest?.heartbeatAt ??
+                      selectedRecord.sourcePayload?.ingest?.startedAt ??
+                      selectedRecord.updatedAt;
+                    const beatMs = lastBeatIso ? Date.parse(lastBeatIso) : Number.NaN;
+                    const isStaleProcessing =
+                      selectedRecord.status === "PROCESSING_AI" &&
+                      Number.isFinite(beatMs) &&
+                      Date.now() - beatMs > 3 * 60_000;
+                    const canRetryAsync =
+                      selectedRecord.status === "QUEUED" ||
+                      selectedRecord.status === "ERROR_AI_GENERATION" ||
+                      isStaleProcessing;
+                    if (!canRetryAsync) return null;
+                    return (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={retryingAsyncBusy || Boolean(batchProgress?.active)}
+                        onClick={async () => {
+                          setRetryingAsyncBusy(true);
+                          try {
+                            await apiJson(
+                              `/api/v1/ingest/tickets/${encodeURIComponent(selectedRecord.ticketId)}/retry`,
+                              { method: "POST", json: { forceRegenerate: false } },
+                            );
+                            toast.success(
+                              `Queued ${selectedRecord.ticketId} for background AI retry.`,
+                            );
+                            await qc.invalidateQueries({ queryKey: ["ai-queue"] });
+                          } catch (err) {
+                            toast.error(
+                              err instanceof Error ? err.message : "Failed to retry AI job.",
+                            );
+                          } finally {
+                            setRetryingAsyncBusy(false);
+                          }
+                        }}
+                        className="h-8.5 text-xs gap-1.5"
+                      >
+                        {retryingAsyncBusy ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <RefreshCw className="h-3.5 w-3.5 text-[#0b1933] dark:text-[#f4f6fb]" />
+                        )}
+                        Retry AI
+                      </Button>
+                    );
+                  })()}
                   {(selectedRecord.status === "PROCESSING_AI" ||
                     selectedRecord.status === "ERROR_AI_GENERATION" ||
                     selectedRecord.comparisonPairs.some(
@@ -1381,6 +1396,35 @@ export function AiQueueClient() {
                   </Button>
                 </div>
               </div>
+
+              {(() => {
+                if (selectedRecord.status !== "PROCESSING_AI" || selectedRecord.lastError) {
+                  return null;
+                }
+                const lastBeatIso =
+                  selectedRecord.sourcePayload?.ingest?.heartbeatAt ??
+                  selectedRecord.sourcePayload?.ingest?.startedAt ??
+                  selectedRecord.updatedAt;
+                const beatMs = lastBeatIso ? Date.parse(lastBeatIso) : Number.NaN;
+                const ageMin = Number.isFinite(beatMs)
+                  ? Math.floor((Date.now() - beatMs) / 60_000)
+                  : 0;
+                if (ageMin < 3) return null;
+                return (
+                  <div
+                    role="status"
+                    className="bento-banner-amber flex items-start gap-2.5 rounded-2xl px-4 py-3 text-xs"
+                  >
+                    <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+                    <span>
+                      Background AI step has not reported a heartbeat for{" "}
+                      <strong>{ageMin} min</strong>. Click <strong>Retry AI</strong> to re-trigger
+                      in the background, or <strong>Run Missing Steps</strong> to watch live
+                      progress here.
+                    </span>
+                  </div>
+                );
+              })()}
 
               {selectedRecord.lastError && (
                 <div

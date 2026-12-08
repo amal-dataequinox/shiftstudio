@@ -93,20 +93,68 @@ export function verifyIngestStepToken(
   return parsed;
 }
 
+function normalizeCallbackOrigin(
+  raw: string | null | undefined,
+  defaultHttps = false,
+): string | null {
+  const clean = raw?.trim();
+  if (!clean) return null;
+  if (/^https?:\/\//i.test(clean)) return clean.replace(/\/+$/, "");
+  if (defaultHttps && !/\s/.test(clean)) {
+    return `https://${clean.replace(/^\/+|\/+$/g, "")}`;
+  }
+  return null;
+}
+
+/**
+ * Returns deduplicated candidate origins for internal `/api/v1/ingest/step` callbacks.
+ * IMPORTANT: `VERCEL_URL` (the deployment-hash URL) is frequently gated behind Vercel SSO
+ * Deployment Protection (`302 -> https://vercel.com/sso-api`), so we ALWAYS prefer explicit
+ * `SHIFTSTUDIO_INTERNAL_URL` / `APP_URL`, the proven-reachable incoming `requestOrigin`,
+ * and `VERCEL_PROJECT_PRODUCTION_URL` BEFORE falling back to `VERCEL_URL`.
+ */
+export function resolveInternalCallbackCandidates(requestOrigin?: string | null): string[] {
+  const out: string[] = [];
+  const push = (val: string | null) => {
+    if (val && !out.includes(val)) out.push(val);
+  };
+
+  push(normalizeCallbackOrigin(process.env.SHIFTSTUDIO_INTERNAL_URL));
+  push(normalizeCallbackOrigin(process.env.APP_URL));
+
+  const reqOrigin = normalizeCallbackOrigin(requestOrigin);
+  const prodOrigin = normalizeCallbackOrigin(process.env.VERCEL_PROJECT_PRODUCTION_URL, true);
+  const deployOrigin = normalizeCallbackOrigin(process.env.VERCEL_URL, true);
+  const hasBypass = Boolean(process.env.VERCEL_AUTOMATION_BYPASS_SECRET?.trim());
+
+  const isUnbypassedHashReq =
+    Boolean(reqOrigin) &&
+    Boolean(deployOrigin) &&
+    reqOrigin === deployOrigin &&
+    Boolean(prodOrigin) &&
+    prodOrigin !== deployOrigin &&
+    !hasBypass;
+
+  if (isUnbypassedHashReq) {
+    push(prodOrigin);
+    push(reqOrigin);
+  } else {
+    push(reqOrigin);
+    push(prodOrigin);
+  }
+
+  push(deployOrigin);
+
+  if (out.length === 0) {
+    const port = process.env.PORT?.trim() || "3000";
+    push(`http://127.0.0.1:${port}`);
+  }
+
+  return out;
+}
+
 export function resolveInternalCallbackOrigin(requestOrigin?: string | null): string {
-  const explicit =
-    process.env.SHIFTSTUDIO_INTERNAL_URL?.trim() || process.env.APP_URL?.trim();
-  if (explicit && /^https?:\/\//i.test(explicit)) {
-    return explicit.replace(/\/+$/, "");
-  }
-  if (process.env.VERCEL_URL?.trim()) {
-    return `https://${process.env.VERCEL_URL.trim().replace(/^https?:\/\//i, "").replace(/\/+$/, "")}`;
-  }
-  if (requestOrigin && /^https?:\/\//i.test(requestOrigin)) {
-    return requestOrigin.replace(/\/+$/, "");
-  }
-  const port = process.env.PORT?.trim() || "3000";
-  return `http://127.0.0.1:${port}`;
+  return resolveInternalCallbackCandidates(requestOrigin)[0];
 }
 
 export interface IngestProgressSnapshot {
@@ -412,6 +460,11 @@ export async function executeIngestStep(params: {
 
   const providerOverride = existing.sourcePayload?.ingest?.providerOverride ?? undefined;
   const customInstructions = existing.sourcePayload?.customInstructions ?? undefined;
+  const explicitSceneStyle =
+    existing.sceneStyle && existing.sceneStyle !== "auto"
+      ? existing.sceneStyle
+      : undefined;
+  const configuredPreset = existing.sourcePayload?.backdropPreset;
 
   try {
     if (params.step === "shot0_and_draft") {
@@ -420,7 +473,8 @@ export async function executeIngestStep(params: {
         generateSingleShotStep({
           ticketId: existing.ticketId,
           shotIndex: 0,
-          sceneStyleOverride: existing.sceneStyle,
+          sceneStyleOverride: explicitSceneStyle,
+          backdropPresetOverride: configuredPreset,
           secondShotModeOverride: existing.secondShotMode,
           customInstructionsOverride: customInstructions,
           providerOverride,
@@ -439,7 +493,9 @@ export async function executeIngestStep(params: {
       await generateSingleShotStep({
         ticketId: existing.ticketId,
         shotIndex: 1,
-        sceneStyleOverride: existing.sceneStyle,
+        sceneStyleOverride: explicitSceneStyle,
+        backdropPresetOverride:
+          configuredPreset && configuredPreset !== "auto" ? configuredPreset : undefined,
         secondShotModeOverride: existing.secondShotMode,
         customInstructionsOverride: customInstructions,
         providerOverride,
@@ -480,16 +536,18 @@ export async function executeIngestStep(params: {
 
 export async function triggerSignedStepCallback(params: {
   origin: string;
+  fallbackOrigins?: string[];
   ticketId: string;
   step: ExecutableIngestStep;
   runNonce: string;
+  fetchImpl?: typeof fetch;
+  markFailedOnExhaustion?: boolean;
 }): Promise<boolean> {
   const token = signIngestStepToken({
     ticketId: params.ticketId,
     step: params.step,
     runNonce: params.runNonce,
   });
-  const url = `${params.origin.replace(/\/+$/, "")}/api/v1/ingest/step`;
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
     [INTERNAL_STEP_HEADER]: token,
@@ -499,31 +557,104 @@ export async function triggerSignedStepCallback(params: {
     headers["x-vercel-protection-bypass"] = bypassSecret;
   }
 
-  try {
-    const res = await fetch(url, {
-      method: "POST",
-      headers,
-      body: JSON.stringify({
-        ticketId: params.ticketId,
-        step: params.step,
-        runNonce: params.runNonce,
-      }),
-      signal: AbortSignal.timeout(115_000),
-    });
-    if (!res.ok) {
-      console.warn(
-        `[ShiftStudio Ingest] Step callback ${params.step} for ${params.ticketId} returned HTTP ${res.status}`,
-      );
-      return false;
+  const origins = Array.from(
+    new Set(
+      [params.origin, ...(params.fallbackOrigins ?? [])]
+        .map((o) => o?.trim().replace(/\/+$/, ""))
+        .filter((o): o is string => Boolean(o && /^https?:\/\//i.test(o))),
+    ),
+  );
+  const fetchFn = params.fetchImpl ?? fetch;
+  const failures: string[] = [];
+
+  for (const candidate of origins) {
+    const url = `${candidate}/api/v1/ingest/step`;
+    for (let attempt = 1; attempt <= 2; attempt += 1) {
+      try {
+        const res = await fetchFn(url, {
+          method: "POST",
+          headers,
+          redirect: "manual",
+          body: JSON.stringify({
+            ticketId: params.ticketId,
+            step: params.step,
+            runNonce: params.runNonce,
+          }),
+          signal: AbortSignal.timeout(20_000),
+        });
+
+        // Never follow 3xx redirects (e.g. Vercel SSO deployment protection -> vercel.com/sso-api)
+        if (res.status >= 300 && res.status < 400) {
+          const loc = res.headers.get("location") || "";
+          const shortLoc = loc ? loc.split("?")[0].slice(0, 80) : "redirect";
+          failures.push(`${candidate} -> HTTP ${res.status} (${shortLoc})`);
+          break; // Try next candidate origin immediately
+        }
+
+        const ctype = (res.headers.get("content-type") || "").toLowerCase();
+        if (res.ok) {
+          if (!ctype.includes("application/json")) {
+            failures.push(`${candidate} -> HTTP ${res.status} non-JSON (${ctype || "unknown"})`);
+            break;
+          }
+          const json = (await res.json().catch(() => null)) as { ok?: unknown } | null;
+          if (json && json.ok === true) {
+            return true;
+          }
+          failures.push(`${candidate} -> HTTP ${res.status} missing ok:true`);
+          break;
+        }
+
+        failures.push(`${candidate} -> HTTP ${res.status}`);
+        // Retry once only on transient 5xx / 429
+        if ((res.status >= 500 || res.status === 429) && attempt === 1) {
+          await new Promise((r) => setTimeout(r, 500));
+          continue;
+        }
+        break;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        failures.push(`${candidate} -> ${msg}`);
+        if (attempt === 1) {
+          await new Promise((r) => setTimeout(r, 500));
+          continue;
+        }
+      }
     }
-    return true;
-  } catch (err) {
-    console.warn(
-      `[ShiftStudio Ingest] Step callback ${params.step} for ${params.ticketId} failed:`,
-      err instanceof Error ? err.message : String(err),
-    );
-    return false;
   }
+
+  const summary = failures.join("; ").slice(0, 320) || "no valid callback origin";
+  console.warn(
+    `[ShiftStudio Ingest] Step callback ${params.step} for ${params.ticketId} failed across all origins: ${summary}`,
+  );
+
+  if (params.markFailedOnExhaustion !== false) {
+    try {
+      const errorMsg = `[${params.step}] Internal background step handoff failed (${summary}). Click Retry AI or Run Missing Steps.`;
+      await patchPendingProductFields(params.ticketId, (cur) => {
+        const curNonce = cur.sourcePayload?.ingest?.runNonce;
+        if (
+          cur.status !== "PROCESSING_AI" ||
+          (curNonce && curNonce !== params.runNonce)
+        ) {
+          return {};
+        }
+        return {
+          status: "ERROR_AI_GENERATION",
+          needsManualAttention: true,
+          lastError: errorMsg,
+          sourcePayload: mergeIngestPatch(cur, {
+            currentStep: "error",
+            completedAt: new Date().toISOString(),
+          }),
+        };
+      });
+    } catch {
+      // ignore persistence error during failure logging
+    }
+  }
+
+  return false;
 }
 
 function pumpNodeWorkerQueue(): void {
@@ -602,10 +733,13 @@ export async function dispatchIngestTicket(params: {
   }
 
   if (mode === "vercel_after") {
-    const origin = resolveInternalCallbackOrigin(params.requestOrigin);
+    const [primaryOrigin, ...fallbackOrigins] = resolveInternalCallbackCandidates(
+      params.requestOrigin,
+    );
     const runTask = () =>
       triggerSignedStepCallback({
-        origin,
+        origin: primaryOrigin,
+        fallbackOrigins,
         ticketId: claim.record!.ticketId,
         step: "shot0_and_draft",
         runNonce,

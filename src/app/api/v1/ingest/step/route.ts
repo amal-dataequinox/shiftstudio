@@ -2,7 +2,7 @@ import { after, NextResponse } from "next/server";
 import {
   INTERNAL_STEP_HEADER,
   executeIngestStep,
-  resolveInternalCallbackOrigin,
+  resolveInternalCallbackCandidates,
   triggerSignedStepCallback,
   verifyIngestStepToken,
 } from "@/lib/ai-queue/dispatcher.server";
@@ -38,7 +38,11 @@ function getRequestOrigin(request: Request): string {
 /**
  * Internal bounded pipeline step executor for serverless / Vercel `after()` chaining.
  * Protected strictly by a short-lived HMAC-SHA256 `X-ShiftStudio-Internal-Token` header.
- * Runs ONE stage (`shot0_and_draft` -> `shot1` -> `finalize`) and chains the next via `after()`.
+ *
+ * Returns `202 Accepted` immediately after validating the HMAC signature so the caller's
+ * `after()` handoff completes in ~100ms instead of blocking for the full Gemini runtime.
+ * Each stage (`shot0_and_draft` -> `shot1` -> `finalize`) gets its own fresh `maxDuration`.
+ * Pass `?sync=true` to await step execution synchronously (useful for manual diagnostics).
  */
 export async function POST(request: Request) {
   try {
@@ -65,34 +69,63 @@ export async function POST(request: Request) {
       );
     }
 
-    const result = await executeIngestStep({
-      ticketId: input.ticketId,
-      step: input.step,
-      runNonce: input.runNonce,
-    });
+    const candidates = resolveInternalCallbackCandidates(getRequestOrigin(request));
+    const [primaryOrigin, ...fallbackOrigins] = candidates;
 
-    if (result.status === "executed" && result.nextStep) {
-      const origin = resolveInternalCallbackOrigin(getRequestOrigin(request));
-      const nextStep = result.nextStep;
-      after(async () => {
+    const runAndChain = async () => {
+      const result = await executeIngestStep({
+        ticketId: input.ticketId,
+        step: input.step,
+        runNonce: input.runNonce,
+      });
+
+      if (result.status === "executed" && result.nextStep) {
         await triggerSignedStepCallback({
-          origin,
+          origin: primaryOrigin,
+          fallbackOrigins,
           ticketId: input.ticketId,
-          step: nextStep,
+          step: result.nextStep,
           runNonce: input.runNonce,
         });
+      }
+      return result;
+    };
+
+    const syncMode = (() => {
+      try {
+        return new URL(request.url).searchParams.get("sync") === "true";
+      } catch {
+        return false;
+      }
+    })();
+
+    if (syncMode) {
+      const result = await runAndChain();
+      return NextResponse.json({
+        ok: true,
+        accepted: true,
+        ticketId: input.ticketId,
+        step: input.step,
+        status: result.status,
+        reason: result.reason ?? null,
+        nextStep: result.nextStep,
+        recordStatus: result.record?.status ?? null,
       });
     }
 
-    return NextResponse.json({
-      ok: true,
-      ticketId: input.ticketId,
-      step: input.step,
-      status: result.status,
-      reason: result.reason ?? null,
-      nextStep: result.nextStep,
-      recordStatus: result.record?.status ?? null,
+    after(async () => {
+      await runAndChain();
     });
+
+    return NextResponse.json(
+      {
+        ok: true,
+        accepted: true,
+        ticketId: input.ticketId,
+        step: input.step,
+      },
+      { status: 202 },
+    );
   } catch (err) {
     return jsonError(err);
   }
