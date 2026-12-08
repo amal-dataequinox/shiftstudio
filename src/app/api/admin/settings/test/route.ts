@@ -6,6 +6,7 @@ import {
   listNewDeqxTickets,
 } from "@/lib/ai-queue/deqx.server";
 import { testGeminiConnection } from "@/lib/ai-queue/gemini.server";
+import { testShiftNStyleConnection } from "@/lib/ai-queue/storefront-sync.server";
 import { getResolvedStudioRuntime } from "@/lib/settings.server";
 import { jsonError, requireAdmin } from "@/lib/supabase/auth";
 import { dispatchOutboundWebhook } from "@/lib/webhooks.server";
@@ -13,7 +14,7 @@ import { dispatchOutboundWebhook } from "@/lib/webhooks.server";
 export const dynamic = "force-dynamic";
 
 const TestSchema = z.object({
-  target: z.enum(["gemini", "deqx", "s3", "webhook"]),
+  target: z.enum(["gemini", "deqx", "s3", "webhook", "shiftnstyle"]),
   urlOverride: z.string().trim().max(500).optional(),
 });
 
@@ -109,6 +110,11 @@ export async function POST(request: Request) {
           message: err instanceof Error ? err.message : String(err),
         });
       }
+    }
+
+    if (target === "shiftnstyle") {
+      const res = await testShiftNStyleConnection(runtime);
+      return NextResponse.json(res);
     }
 
     // Outbound webhook test ping

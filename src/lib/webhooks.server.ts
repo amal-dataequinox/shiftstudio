@@ -12,6 +12,10 @@ import { getSupabaseAdminClient, isSupabaseTableMissing } from "@/lib/supabase/s
 const LOCAL_DELIVERIES_FILE = "webhook-deliveries.json";
 const MAX_LOCAL_LOGS = 100;
 
+export async function recordWebhookDelivery(entry: WebhookDeliveryRecord): Promise<void> {
+  return recordDelivery(entry);
+}
+
 async function recordDelivery(entry: WebhookDeliveryRecord): Promise<void> {
   const admin = getSupabaseAdminClient();
   if (admin) {

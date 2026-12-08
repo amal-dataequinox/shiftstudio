@@ -4,7 +4,9 @@ import {
   AlertTriangle,
   CheckCircle2,
   ChevronDown,
+  ExternalLink,
   FileCheck2,
+  Globe,
   Loader2,
   Lock,
   Plus,
@@ -13,6 +15,7 @@ import {
   Save,
   Sparkles,
   Trash2,
+  UploadCloud,
   Volume2,
   X,
   XCircle,
@@ -45,7 +48,7 @@ import {
   type CatalogProductDraft,
   type PendingProductRecord,
 } from "@/lib/ai-queue/types";
-import { formatINR, resolvePublicImageSrc } from "@/lib/format";
+import { formatINR, formatRelativeTime, resolvePublicImageSrc } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
 export function ProductDraftForm({
@@ -66,6 +69,8 @@ export function ProductDraftForm({
   onPostDeqxNoteChange,
   onRetryDeqxSync,
   syncingDeqx,
+  onSyncStorefront,
+  syncingStorefront = false,
   onSaveEdits,
   onRegenerateDraft,
   onReject,
@@ -91,6 +96,8 @@ export function ProductDraftForm({
   onPostDeqxNoteChange: (val: boolean) => void;
   onRetryDeqxSync: () => void;
   syncingDeqx: boolean;
+  onSyncStorefront?: (forceOverwriteStock?: boolean) => void;
+  syncingStorefront?: boolean;
   onSaveEdits: () => void;
   onRegenerateDraft: () => void;
   onReject: () => void;
@@ -139,6 +146,7 @@ export function ProductDraftForm({
     onDraftChange({ ...draft, ...partial });
 
   const alreadyPublished = Boolean(record.publishedProductId);
+  const sfSync = record.sourcePayload?.storefrontSync ?? null;
   const priceInvalid = !(draft.base_price > 0);
   const canPublish = !priceInvalid && selectedImageCount > 0 && draft.variants.some((v) => v.is_active);
   const resolvedPreviewHero = previewHeroSrc
@@ -209,6 +217,18 @@ export function ProductDraftForm({
               Saved in catalog ({record.publishMode === "draft" ? "Draft" : "Live"})
             </Badge>
           )}
+          {alreadyPublished && sfSync?.status === "synced" && (
+            <Badge variant="info" className="text-[10px] gap-1">
+              <Globe className="h-2.5 w-2.5" />
+              ShiftNStyle Synced
+            </Badge>
+          )}
+          {alreadyPublished && sfSync?.status === "failed" && (
+            <Badge variant="danger" className="text-[10px] gap-1">
+              <AlertTriangle className="h-2.5 w-2.5" />
+              Sync Failed
+            </Badge>
+          )}
         </div>
         <Button
           variant="outline"
@@ -223,6 +243,122 @@ export function ProductDraftForm({
       </div>
 
       <div className="p-6 space-y-5">
+        {/* ShiftNStyle Storefront Sync Status Banner */}
+        {alreadyPublished && (
+          <div
+            className={cn(
+              "flex flex-wrap items-center justify-between gap-3 rounded-2xl px-4 py-3 text-xs",
+              sfSync?.status === "failed" ? "bento-banner-danger" : "bento-banner-info",
+            )}
+          >
+            <div className="flex items-start gap-2.5 min-w-0 flex-1">
+              {sfSync?.status === "failed" ? (
+                <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+              ) : sfSync?.status === "synced" ? (
+                <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5" />
+              ) : (
+                <Globe className="h-4 w-4 shrink-0 mt-0.5" />
+              )}
+              <div className="min-w-0 space-y-0.5">
+                {sfSync?.status === "synced" ? (
+                  <>
+                    <p className="font-medium">
+                      Synced to ShiftNStyle ({sfSync.action} ·{" "}
+                      {sfSync.syncedIsActive === false ? "Inactive / Draft" : "Live"}
+                      {sfSync.lastSyncedAt
+                        ? ` · ${formatRelativeTime(sfSync.lastSyncedAt)}`
+                        : ""}
+                      )
+                    </p>
+                    {sfSync.remoteCategorySlug && (
+                      <p className="text-[11px] opacity-80 font-mono truncate">
+                        /{sfSync.remoteSlug || draft.slug} · category: {sfSync.remoteCategorySlug}
+                      </p>
+                    )}
+                    {sfSync.warnings && sfSync.warnings.length > 0 && (
+                      <p
+                        className="text-[11px] opacity-85"
+                        title={sfSync.warnings.join(" | ")}
+                      >
+                        Note: {sfSync.warnings.join(" · ")}
+                      </p>
+                    )}
+                  </>
+                ) : sfSync?.status === "failed" ? (
+                  <>
+                    <p className="font-medium">
+                      ShiftNStyle storefront sync failed (saved safely in ShiftStudio)
+                    </p>
+                    <p className="text-[11px] opacity-90 break-words">
+                      {sfSync.lastError || "Check credentials under API Keys & Settings → Webhooks."}
+                    </p>
+                  </>
+                ) : (
+                  <>
+                    <p className="font-medium">
+                      {sfSync?.status === "skipped"
+                        ? "ShiftNStyle push skipped"
+                        : "Not yet pushed to ShiftNStyle (shiftnstyle.com)"}
+                    </p>
+                    <p className="text-[11px] opacity-80">
+                      {sfSync?.lastError || sfSync?.warnings?.[0] || (
+                        <>
+                          Configure direct sync in{" "}
+                          <Link
+                            href="/admin/settings?tab=webhooks"
+                            className="underline font-medium"
+                          >
+                            Settings → Webhooks
+                          </Link>{" "}
+                          or push manually.
+                        </>
+                      )}
+                    </p>
+                  </>
+                )}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+              {sfSync?.status === "synced" && sfSync.remoteUrl && (
+                <Button asChild variant="outline" size="sm" className="h-7 px-2.5 text-[11px] gap-1">
+                  <a
+                    href={sfSync.remoteUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    Open Live
+                    <ExternalLink className="h-3 w-3" />
+                  </a>
+                </Button>
+              )}
+              {onSyncStorefront && (
+                <Button
+                  type="button"
+                  variant={sfSync?.status === "failed" ? "default" : "outline"}
+                  size="sm"
+                  disabled={syncingStorefront || publishing}
+                  onClick={() => onSyncStorefront(false)}
+                  className="h-7 px-2.5 text-[11px] gap-1"
+                >
+                  {syncingStorefront ? (
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                  ) : sfSync?.status === "synced" || sfSync?.status === "failed" ? (
+                    <RefreshCw className="h-3 w-3" />
+                  ) : (
+                    <UploadCloud className="h-3 w-3" />
+                  )}
+                  {sfSync?.status === "synced"
+                    ? "Re-Sync"
+                    : sfSync?.status === "failed"
+                      ? "Retry Push"
+                      : "Push to ShiftNStyle"}
+                </Button>
+              )}
+            </div>
+          </div>
+        )}
+
         {/* Missing price warning */}
         {priceInvalid && (
           <div
@@ -824,9 +960,28 @@ export function ProductDraftForm({
               </div>
             </div>
             {alreadyPublished && (
-              <Button asChild variant="outline" size="sm" className="w-full text-xs">
-                <Link href="/admin/products">View in Published Catalog</Link>
-              </Button>
+              <div className="space-y-1.5">
+                <Button asChild variant="outline" size="sm" className="w-full text-xs">
+                  <Link href="/admin/products">View in Published Catalog</Link>
+                </Button>
+                {sfSync?.status === "synced" && sfSync.remoteUrl && (
+                  <Button
+                    asChild
+                    variant="secondary"
+                    size="sm"
+                    className="w-full text-xs gap-1.5"
+                  >
+                    <a
+                      href={sfSync.remoteUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      Open on ShiftNStyle
+                      <ExternalLink className="h-3 w-3" />
+                    </a>
+                  </Button>
+                )}
+              </div>
             )}
           </aside>
         </div>

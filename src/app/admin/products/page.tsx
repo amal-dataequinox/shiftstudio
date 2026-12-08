@@ -2,14 +2,20 @@
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  AlertTriangle,
+  CheckCircle2,
   Download,
+  ExternalLink,
   FileJson,
   Image as ImageIcon,
   Loader2,
   Package,
+  RefreshCw,
   Search,
   Sparkles,
+  Store,
   Trash2,
+  UploadCloud,
 } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
@@ -20,7 +26,11 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
-import type { PublishedProductRecord } from "@/lib/ai-queue/types";
+import type {
+  PublishedProductRecord,
+  StorefrontSyncMeta,
+  StorefrontSyncMode,
+} from "@/lib/ai-queue/types";
 import { apiJson } from "@/lib/api-client";
 import {
   formatINR,
@@ -33,6 +43,7 @@ export default function PublishedProductsPage() {
   const qc = useQueryClient();
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState<"all" | "live" | "draft">("all");
+  const [syncingTicketId, setSyncingTicketId] = useState<string | null>(null);
 
   const listQ = useQuery({
     queryKey: ["admin", "products", filter, search.trim()],
@@ -43,39 +54,104 @@ export default function PublishedProductsPage() {
         items: PublishedProductRecord[];
         cdnBaseUrl: string;
         storefrontUrl: string;
+        storefrontSyncMode: StorefrontSyncMode;
       }>(`/api/admin/products?${qs.toString()}`);
     },
   });
 
+  const syncMut = useMutation({
+    mutationFn: ({ ticketId }: { ticketId: string }) => {
+      setSyncingTicketId(ticketId);
+      return apiJson<{
+        ok: boolean;
+        ticketId: string;
+        storefrontSync: StorefrontSyncMeta | null;
+      }>(`/api/ai-queue/tickets/${encodeURIComponent(ticketId)}/storefront-sync`, {
+        method: "POST",
+        json: { forceOverwriteStock: false },
+      });
+    },
+    onSuccess: (res) => {
+      qc.invalidateQueries({ queryKey: ["admin", "products"] });
+      qc.invalidateQueries({ queryKey: ["ai-queue"] });
+      const sync = res.storefrontSync;
+      if (sync?.status === "synced") {
+        toast.success(
+          `Synced to ShiftNStyle (${sync.action}${sync.remoteSlug ? ` · /products/${sync.remoteSlug}` : ""}).`,
+          sync.remoteUrl
+            ? {
+                action: {
+                  label: "Open ↗",
+                  onClick: () => window.open(sync.remoteUrl!, "_blank", "noopener,noreferrer"),
+                },
+              }
+            : undefined,
+        );
+      } else {
+        toast.error(
+          `ShiftNStyle sync failed: ${sync?.lastError || "Unknown error. Check Settings → Webhooks."}`,
+        );
+      }
+    },
+    onError: (err: Error) => toast.error(err.message),
+    onSettled: () => setSyncingTicketId(null),
+  });
+
   const toggleMut = useMutation({
     mutationFn: ({ id, is_active }: { id: string; is_active: boolean }) =>
-      apiJson(`/api/admin/products/${encodeURIComponent(id)}`, {
-        method: "PATCH",
-        json: { is_active },
-      }),
-    onSuccess: () => {
+      apiJson<{ ok: boolean; storefrontSync?: StorefrontSyncMeta | null }>(
+        `/api/admin/products/${encodeURIComponent(id)}`,
+        {
+          method: "PATCH",
+          json: { is_active },
+        },
+      ),
+    onSuccess: (res) => {
       qc.invalidateQueries({ queryKey: ["admin", "products"] });
       qc.invalidateQueries({ queryKey: ["admin", "dashboard"] });
-      toast.success("Product status updated.");
+      qc.invalidateQueries({ queryKey: ["ai-queue"] });
+      if (res.storefrontSync?.status === "failed") {
+        toast.warning(
+          `Updated locally, but ShiftNStyle status sync failed: ${res.storefrontSync.lastError || "unknown error"}`,
+        );
+      } else if (res.storefrontSync?.status === "synced") {
+        toast.success("Product status updated & synced to ShiftNStyle.");
+      } else {
+        toast.success("Product status updated.");
+      }
     },
     onError: (err: Error) => toast.error(err.message),
   });
 
   const deleteMut = useMutation({
     mutationFn: (id: string) =>
-      apiJson(`/api/admin/products/${encodeURIComponent(id)}`, {
-        method: "DELETE",
-      }),
-    onSuccess: () => {
+      apiJson<{ ok: boolean; storefrontSync?: StorefrontSyncMeta | null }>(
+        `/api/admin/products/${encodeURIComponent(id)}`,
+        {
+          method: "DELETE",
+        },
+      ),
+    onSuccess: (res) => {
       qc.invalidateQueries({ queryKey: ["admin", "products"] });
       qc.invalidateQueries({ queryKey: ["admin", "dashboard"] });
-      toast.success("Product removed from catalog.");
+      qc.invalidateQueries({ queryKey: ["ai-queue"] });
+      if (res.storefrontSync?.status === "failed") {
+        toast.warning(
+          `Removed from ShiftStudio, but failed deactivating on ShiftNStyle: ${res.storefrontSync.lastError || "unknown error"}`,
+        );
+      } else if (res.storefrontSync?.status === "synced") {
+        toast.success("Removed locally & deactivated (set inactive) on ShiftNStyle.");
+      } else {
+        toast.success("Product removed from catalog.");
+      }
     },
     onError: (err: Error) => toast.error(err.message),
   });
 
   const items = listQ.data?.items ?? [];
   const cdnBaseUrl = listQ.data?.cdnBaseUrl ?? "";
+  const storefrontSyncMode = listQ.data?.storefrontSyncMode ?? "disabled";
+  const syncEnabled = storefrontSyncMode !== "disabled";
 
   const exportXlsx = () => {
     const rows = items.map((p) => ({
@@ -87,6 +163,8 @@ export default function PublishedProductsPage() {
       BasePrice: p.base_price,
       Currency: p.currency,
       Status: p.is_active ? "Live" : "Draft",
+      ShiftNStyleSync: p.storefront_sync?.status ?? "not_synced",
+      ShiftNStyleUrl: p.storefront_sync?.remoteUrl ?? "",
       PrimarySKU: p.variants[0]?.sku ?? "",
       TotalStock: p.variants.reduce((sum, v) => sum + Number(v.stock || 0), 0),
       HeroImage: resolvePublicImageSrc(p.hero_image, cdnBaseUrl),
@@ -118,9 +196,15 @@ export default function PublishedProductsPage() {
       <PageHeader
         eyebrow="Independent Catalog · 1:1 Schema"
         title="Published Catalog"
-        description="ShiftStudio product database compatible 1:1 with shiftnstyle. Approve items in AI Queue to publish them here, then export or sync via webhook."
+        description="ShiftStudio product database compatible 1:1 with shiftnstyle.com. Approve items in AI Queue to publish locally and sync live to ShiftNStyle."
         actions={
           <>
+            <Button asChild variant="outline" size="sm" className="gap-1.5">
+              <Link href="/admin/settings?tab=webhooks">
+                <Store className="h-3.5 w-3.5 text-muted-foreground" />
+                {syncEnabled ? "Sync Settings" : "Connect ShiftNStyle"}
+              </Link>
+            </Button>
             <Button
               variant="outline"
               size="sm"
@@ -220,6 +304,7 @@ export default function PublishedProductsPage() {
                 <th className="px-4 py-3.5 text-left">SKU / Stock</th>
                 <th className="px-4 py-3.5 text-left">Price</th>
                 <th className="px-4 py-3.5 text-left">Status</th>
+                <th className="px-4 py-3.5 text-left">ShiftNStyle</th>
                 <th className="px-4 py-3.5 text-left">Updated</th>
                 <th className="px-5 py-3.5 text-right">Actions</th>
               </tr>
@@ -233,10 +318,16 @@ export default function PublishedProductsPage() {
                   (sum, v) => sum + Number(v.stock || 0),
                   0,
                 );
+                const sync = p.storefront_sync ?? null;
+                const isSyncingThis =
+                  Boolean(p.source_ticket_id) && syncingTicketId === p.source_ticket_id;
                 return (
-                  <tr key={p.id} className="group hover:bg-[#0b1933]/[0.035] dark:hover:bg-[#f1f4f9]/[0.045] transition-colors">
+                  <tr
+                    key={p.id}
+                    className="group hover:bg-[#0b1933]/[0.035] dark:hover:bg-[#f1f4f9]/[0.045] transition-colors"
+                  >
                     <td className="px-5 py-3.5">
-                      <div className="flex items-center gap-3.5 min-w-[230px]">
+                      <div className="flex items-center gap-3.5 min-w-[220px]">
                         <div className="bento-photo-mat flex h-15 w-11.5 shrink-0 items-center justify-center overflow-hidden rounded-xl">
                           {thumb ? (
                             <img
@@ -249,7 +340,7 @@ export default function PublishedProductsPage() {
                           )}
                         </div>
                         <div className="min-w-0 space-y-0.5">
-                          <p className="text-[13px] font-semibold text-foreground truncate max-w-[280px]">
+                          <p className="text-[13px] font-semibold text-foreground truncate max-w-[260px]">
                             {p.title}
                           </p>
                           <p className="font-mono text-[10px] text-muted-foreground truncate">
@@ -269,7 +360,7 @@ export default function PublishedProductsPage() {
                         {totalStock} in stock · {p.variants.length} var
                       </p>
                     </td>
-                    <td className="px-4 py-3 font-semibold tabular-nums">
+                    <td className="px-4 py-3 font-semibold tabular-nums whitespace-nowrap">
                       {formatINR(p.base_price, p.currency)}
                     </td>
                     <td className="px-4 py-3">
@@ -288,23 +379,136 @@ export default function PublishedProductsPage() {
                         </Badge>
                       </div>
                     </td>
+                    <td className="px-4 py-3">
+                      {sync?.status === "synced" ? (
+                        <div className="space-y-0.5">
+                          <div className="flex items-center gap-1.5">
+                            {sync.remoteUrl ? (
+                              <a
+                                href={sync.remoteUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 hover:opacity-85"
+                                title={
+                                  sync.warnings?.length
+                                    ? `Warnings: ${sync.warnings.join(" | ")}`
+                                    : `Open ${sync.remoteUrl}`
+                                }
+                              >
+                                <Badge
+                                  variant={sync.syncedIsActive === false ? "secondary" : "success"}
+                                  className="text-[10px] gap-1"
+                                >
+                                  <CheckCircle2 className="h-2.5 w-2.5" />
+                                  {sync.syncedIsActive === false ? "Synced (Draft)" : "Synced"}
+                                  <ExternalLink className="h-2.5 w-2.5" />
+                                </Badge>
+                              </a>
+                            ) : (
+                              <Badge
+                                variant={sync.syncedIsActive === false ? "secondary" : "success"}
+                                className="text-[10px] gap-1"
+                              >
+                                <CheckCircle2 className="h-2.5 w-2.5" />
+                                {sync.syncedIsActive === false ? "Synced (Draft)" : "Synced"}
+                              </Badge>
+                            )}
+                          </div>
+                          {sync.lastSyncedAt && (
+                            <p className="text-[10px] text-muted-foreground whitespace-nowrap">
+                              {formatRelativeTime(sync.lastSyncedAt)}
+                              {sync.warnings?.length ? ` · ${sync.warnings.length} note` : ""}
+                            </p>
+                          )}
+                        </div>
+                      ) : sync?.status === "failed" ? (
+                        <div className="space-y-0.5 max-w-[170px]">
+                          <Badge
+                            variant="danger"
+                            className="text-[10px] gap-1"
+                            title={sync.lastError ?? "ShiftNStyle sync failed"}
+                          >
+                            <AlertTriangle className="h-2.5 w-2.5" />
+                            Failed
+                          </Badge>
+                          {sync.lastError && (
+                            <p
+                              className="text-[10px] text-rose-600 dark:text-rose-300 truncate"
+                              title={sync.lastError}
+                            >
+                              {sync.lastError}
+                            </p>
+                          )}
+                        </div>
+                      ) : (
+                        <Badge
+                          variant="outline"
+                          className="text-[10px] text-muted-foreground"
+                          title={
+                            sync?.status === "skipped"
+                              ? sync.lastError ||
+                                sync.warnings?.[0] ||
+                                "Skipped by sync policy"
+                              : "Saved in ShiftStudio only"
+                          }
+                        >
+                          {sync?.status === "skipped" ? "Skipped" : "Local Only"}
+                        </Badge>
+                      )}
+                    </td>
                     <td className="px-4 py-3 text-muted-foreground whitespace-nowrap">
                       {formatRelativeTime(p.updated_at)}
                     </td>
-                    <td className="px-4 py-3 text-right">
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        className="h-8 w-8 text-muted-foreground hover:text-destructive"
-                        aria-label={`Delete ${p.title}`}
-                        onClick={() => {
-                          if (window.confirm(`Delete "${p.title}" from the catalog?`)) {
-                            deleteMut.mutate(p.id);
-                          }
-                        }}
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </Button>
+                    <td className="px-5 py-3 text-right">
+                      <div className="inline-flex items-center justify-end gap-1">
+                        {p.source_ticket_id && syncEnabled && (
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            disabled={syncMut.isPending}
+                            onClick={() =>
+                              syncMut.mutate({ ticketId: p.source_ticket_id! })
+                            }
+                            className="h-7 px-2.5 text-[11px] gap-1"
+                            title={
+                              sync?.status === "synced"
+                                ? "Re-sync updated catalog fields to ShiftNStyle"
+                                : sync?.status === "failed"
+                                  ? "Retry pushing this product to ShiftNStyle"
+                                  : "Push this product to ShiftNStyle"
+                            }
+                          >
+                            {isSyncingThis ? (
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                            ) : sync?.status === "synced" || sync?.status === "failed" ? (
+                              <RefreshCw className="h-3 w-3" />
+                            ) : (
+                              <UploadCloud className="h-3 w-3" />
+                            )}
+                            {sync?.status === "synced"
+                              ? "Re-Sync"
+                              : sync?.status === "failed"
+                                ? "Retry"
+                                : "Push"}
+                          </Button>
+                        )}
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          className="h-8 w-8 text-muted-foreground hover:text-destructive"
+                          aria-label={`Delete ${p.title}`}
+                          onClick={() => {
+                            const msg = sync?.remoteProductId
+                              ? `Delete "${p.title}" from ShiftStudio? On ShiftNStyle it will be soft-deactivated (is_active = false), never hard-deleted.`
+                              : `Delete "${p.title}" from the catalog?`;
+                            if (window.confirm(msg)) {
+                              deleteMut.mutate(p.id);
+                            }
+                          }}
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </Button>
+                      </div>
                     </td>
                   </tr>
                 );

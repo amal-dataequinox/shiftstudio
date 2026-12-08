@@ -371,6 +371,92 @@ export async function getPendingProductByDeqxUuid(
   );
 }
 
+export async function getPendingProductByPublishedProductId(
+  productId: string | null | undefined,
+): Promise<PendingProductRecord | null> {
+  const clean = productId?.trim();
+  if (!clean) return null;
+  const admin = getSupabaseAdminClient();
+  if (admin) {
+    const { data, error } = await admin
+      .from("pending_products")
+      .select("*")
+      .eq("published_product_id", clean)
+      .order("updated_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    if (error && !isSupabaseTableMissing(error, "pending_products")) {
+      throw new Error(`Failed loading ticket for product "${clean}": ${error.message}`);
+    }
+    return data ? rowToPendingRecord(data) : null;
+  }
+
+  const rows = await readLocalJson<PendingProductRecord[]>(
+    LOCAL_PENDING_FILE,
+    () => [],
+  );
+  return rows.find((r) => r.publishedProductId === clean) ?? null;
+}
+
+export async function listStorefrontSyncByProductId(): Promise<
+  Map<
+    string,
+    {
+      ticketId: string;
+      storefrontSync: PendingProductRecord["sourcePayload"]["storefrontSync"];
+    }
+  >
+> {
+  const map = new Map<
+    string,
+    {
+      ticketId: string;
+      storefrontSync: PendingProductRecord["sourcePayload"]["storefrontSync"];
+    }
+  >();
+  const admin = getSupabaseAdminClient();
+  if (admin) {
+    const { data, error } = await admin
+      .from("pending_products")
+      .select("ticket_id, published_product_id, source_payload")
+      .not("published_product_id", "is", null)
+      .order("updated_at", { ascending: false })
+      .limit(400);
+    if (!error && Array.isArray(data)) {
+      for (const row of data as Array<{
+        ticket_id: string;
+        published_product_id: string | null;
+        source_payload: Record<string, unknown> | null;
+      }>) {
+        if (!row.published_product_id || map.has(row.published_product_id)) continue;
+        const sync =
+          (row.source_payload?.storefrontSync as
+            | PendingProductRecord["sourcePayload"]["storefrontSync"]
+            | undefined) ?? null;
+        map.set(String(row.published_product_id), {
+          ticketId: String(row.ticket_id),
+          storefrontSync: sync,
+        });
+      }
+    }
+    return map;
+  }
+
+  const rows = await readLocalJson<PendingProductRecord[]>(
+    LOCAL_PENDING_FILE,
+    () => [],
+  );
+  for (const r of rows) {
+    if (r.publishedProductId && !map.has(r.publishedProductId)) {
+      map.set(r.publishedProductId, {
+        ticketId: r.ticketId,
+        storefrontSync: r.sourcePayload?.storefrontSync ?? null,
+      });
+    }
+  }
+  return map;
+}
+
 export async function upsertPendingProduct(
   record: PendingProductRecord,
 ): Promise<PendingProductRecord> {
@@ -886,6 +972,111 @@ export async function createOrFindLocalCategory(
     return {
       next: { ...doc, categories: [...doc.categories, created] },
       result: { categoryId: created.id, created },
+    };
+  });
+}
+
+export async function upsertCatalogTaxonomyBySlug(params: {
+  categories: Array<{
+    slug: string;
+    name: string;
+    description?: string | null;
+    sort_order?: number | null;
+    is_active?: boolean;
+  }>;
+  collections: Array<{
+    slug: string;
+    name: string;
+    description?: string | null;
+    is_active?: boolean;
+  }>;
+}): Promise<{ categoriesSynced: number; collectionsSynced: number }> {
+  const cleanCats = params.categories
+    .map((c) => ({
+      slug: slugifyText(c.slug || c.name),
+      name: c.name.trim().slice(0, 120),
+      description: c.description?.trim() || null,
+      sort_order: typeof c.sort_order === "number" ? c.sort_order : 50,
+      is_active: c.is_active !== false,
+    }))
+    .filter((c) => c.slug && c.name);
+
+  const cleanCols = params.collections
+    .map((c) => ({
+      slug: slugifyText(c.slug || c.name),
+      name: c.name.trim().slice(0, 120),
+      description: c.description?.trim() || null,
+      is_active: c.is_active !== false,
+    }))
+    .filter((c) => c.slug && c.name);
+
+  const admin = getSupabaseAdminClient();
+  if (admin) {
+    if (cleanCats.length > 0) {
+      const { error } = await admin
+        .from("categories")
+        .upsert(cleanCats, { onConflict: "slug" });
+      if (error && !isSupabaseTableMissing(error, "categories")) {
+        throw new Error(`Failed syncing categories: ${error.message}`);
+      }
+    }
+    if (cleanCols.length > 0) {
+      const { error } = await admin
+        .from("collections")
+        .upsert(cleanCols, { onConflict: "slug" });
+      if (error && !isSupabaseTableMissing(error, "collections")) {
+        throw new Error(`Failed syncing collections: ${error.message}`);
+      }
+    }
+    return {
+      categoriesSynced: cleanCats.length,
+      collectionsSynced: cleanCols.length,
+    };
+  }
+
+  return mutateLocalJson<
+    LocalCatalogDoc,
+    { categoriesSynced: number; collectionsSynced: number }
+  >(LOCAL_CATALOG_FILE, createDefaultLocalCatalog, (doc) => {
+    const nextCats = [...doc.categories];
+    for (const c of cleanCats) {
+      const idx = nextCats.findIndex(
+        (x) => x.slug.toLowerCase() === c.slug.toLowerCase(),
+      );
+      if (idx >= 0) {
+        nextCats[idx] = { ...nextCats[idx], name: c.name, is_active: c.is_active };
+      } else {
+        nextCats.push({
+          id: crypto.randomUUID(),
+          slug: c.slug,
+          name: c.name,
+          is_active: c.is_active,
+        });
+      }
+    }
+
+    const nextCols = [...doc.collections];
+    for (const c of cleanCols) {
+      const idx = nextCols.findIndex(
+        (x) => x.slug.toLowerCase() === c.slug.toLowerCase(),
+      );
+      if (idx >= 0) {
+        nextCols[idx] = { ...nextCols[idx], name: c.name };
+      } else {
+        nextCols.push({
+          id: crypto.randomUUID(),
+          slug: c.slug,
+          name: c.name,
+        });
+      }
+    }
+
+    return {
+      next: { ...doc, categories: nextCats, collections: nextCols },
+      result: {
+        categoriesSynced: cleanCats.length,
+        collectionsSynced: cleanCols.length,
+      },
     };
   });
 }

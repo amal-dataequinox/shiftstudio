@@ -2,16 +2,20 @@
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  AlertTriangle,
   Ban,
   Check,
+  CheckCircle2,
   Clock,
   Copy,
   Database,
+  Globe,
   HardDrive,
   KeyRound,
   Loader2,
   Plus,
   PlugZap,
+  RefreshCw,
   Save,
   Send,
   ShieldCheck,
@@ -38,6 +42,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
+import type { StorefrontSyncMode } from "@/lib/ai-queue/types";
 import { apiJson } from "@/lib/api-client";
 import { formatRelativeTime } from "@/lib/format";
 import type {
@@ -55,6 +60,20 @@ interface SettingsApiResponse extends PublicStudioSettings {
   tokenExpiryWarning: string | null;
 }
 
+const EMPTY_SECRET_INPUTS: Record<SecretFieldName, string> = {
+  geminiApiKey: "",
+  deqxUserToken: "",
+  deqxApiToken: "",
+  s3AccessKeyId: "",
+  s3SecretAccessKey: "",
+  outboundWebhookSecret: "",
+  cronSecret: "",
+  storefrontSyncAnonKey: "",
+  storefrontSyncAdminPassword: "",
+  storefrontSyncServiceKey: "",
+  storefrontSyncWebhookSecret: "",
+};
+
 const ALL_API_SCOPES: ApiKeyScope[] = [
   "ingest:write",
   "ingest:read",
@@ -71,6 +90,7 @@ const ALL_WEBHOOK_EVENTS: Array<{ id: WebhookEventType; label: string }> = [
   { id: "ticket.error", label: "ticket.error" },
   { id: "ticket.published_live", label: "ticket.published_live" },
   { id: "ticket.published_draft", label: "ticket.published_draft" },
+  { id: "ticket.status_updated", label: "ticket.status_updated" },
   { id: "ticket.rejected", label: "ticket.rejected" },
   { id: "batch.completed", label: "batch.completed" },
 ];
@@ -190,14 +210,12 @@ function SettingsContent() {
 
   const [cfg, setCfg] = useState<StudioConfig | null>(null);
   const [secretInputs, setSecretInputs] = useState<Record<SecretFieldName, string>>({
-    geminiApiKey: "",
-    deqxUserToken: "",
-    deqxApiToken: "",
-    s3AccessKeyId: "",
-    s3SecretAccessKey: "",
-    outboundWebhookSecret: "",
-    cronSecret: "",
+    ...EMPTY_SECRET_INPUTS,
   });
+  const [lastSyncTestResult, setLastSyncTestResult] = useState<{
+    ok: boolean;
+    message: string;
+  } | null>(null);
 
   // Inbound API key generator
   const [newKeyName, setNewKeyName] = useState("");
@@ -229,35 +247,60 @@ function SettingsContent() {
       }),
     onSuccess: () => {
       toast.success("Settings saved & secrets encrypted.");
-      setSecretInputs({
-        geminiApiKey: "",
-        deqxUserToken: "",
-        deqxApiToken: "",
-        s3AccessKeyId: "",
-        s3SecretAccessKey: "",
-        outboundWebhookSecret: "",
-        cronSecret: "",
-      });
+      setSecretInputs({ ...EMPTY_SECRET_INPUTS });
       qc.invalidateQueries({ queryKey: ["admin", "settings"] });
       qc.invalidateQueries({ queryKey: ["ai-queue", "diagnostics"] });
       qc.invalidateQueries({ queryKey: ["auth", "whoami"] });
       qc.invalidateQueries({ queryKey: ["admin", "dashboard"] });
       qc.invalidateQueries({ queryKey: ["admin", "automations"] });
+      qc.invalidateQueries({ queryKey: ["admin", "products"] });
     },
     onError: (err: Error) => toast.error(err.message),
   });
 
   const testMut = useMutation({
-    mutationFn: (payload: { target: "gemini" | "deqx" | "s3" | "webhook"; urlOverride?: string }) =>
+    mutationFn: (payload: {
+      target: "gemini" | "deqx" | "s3" | "webhook" | "shiftnstyle";
+      urlOverride?: string;
+    }) =>
       apiJson<{ ok: boolean; message: string }>("/api/admin/settings/test", {
         method: "POST",
         json: payload,
       }),
-    onSuccess: (res) => {
+    onSuccess: (res, variables) => {
+      if (variables.target === "shiftnstyle") {
+        setLastSyncTestResult({ ok: res.ok, message: res.message });
+      }
       if (res.ok) toast.success(res.message);
       else toast.error(res.message);
     },
-    onError: (err: Error) => toast.error(err.message),
+    onError: (err: Error, variables) => {
+      if (variables.target === "shiftnstyle") {
+        setLastSyncTestResult({ ok: false, message: err.message });
+      }
+      toast.error(err.message);
+    },
+  });
+
+  const taxonomySyncMut = useMutation({
+    mutationFn: () =>
+      apiJson<{
+        categoriesSynced: number;
+        collectionsSynced: number;
+        message: string;
+      }>("/api/admin/shiftnstyle/taxonomy-sync", {
+        method: "POST",
+      }),
+    onSuccess: (res) => {
+      setLastSyncTestResult({ ok: true, message: res.message });
+      toast.success(res.message);
+      qc.invalidateQueries({ queryKey: ["ai-queue"] });
+      qc.invalidateQueries({ queryKey: ["admin", "products"] });
+    },
+    onError: (err: Error) => {
+      setLastSyncTestResult({ ok: false, message: err.message });
+      toast.error(err.message);
+    },
   });
 
   const createKeyMut = useMutation({
@@ -994,6 +1037,394 @@ curl "${origin}/api/v1/ingest/products/TICKET_ID" -H "Authorization: Bearer sst_
                 <Save className="h-3.5 w-3.5" />
                 Save Worker Settings
               </Button>
+            </div>
+          </form>
+
+          {/* ShiftNStyle Live Storefront Sync (Zero Code Changes) */}
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              const secrets: Partial<Record<SecretFieldName, string>> = {};
+              if (secretInputs.storefrontSyncAnonKey.trim()) {
+                secrets.storefrontSyncAnonKey = secretInputs.storefrontSyncAnonKey.trim();
+              }
+              if (secretInputs.storefrontSyncAdminPassword.trim()) {
+                secrets.storefrontSyncAdminPassword =
+                  secretInputs.storefrontSyncAdminPassword.trim();
+              }
+              if (secretInputs.storefrontSyncServiceKey.trim()) {
+                secrets.storefrontSyncServiceKey =
+                  secretInputs.storefrontSyncServiceKey.trim();
+              }
+              if (secretInputs.storefrontSyncWebhookSecret.trim()) {
+                secrets.storefrontSyncWebhookSecret =
+                  secretInputs.storefrontSyncWebhookSecret.trim();
+              }
+              saveMut.mutate({
+                config: {
+                  storefrontSyncMode: cfg.storefrontSyncMode,
+                  storefrontSyncSupabaseUrl: cfg.storefrontSyncSupabaseUrl.trim(),
+                  storefrontSyncAdminEmail: cfg.storefrontSyncAdminEmail.trim(),
+                  storefrontSyncWebhookUrl: cfg.storefrontSyncWebhookUrl.trim(),
+                  storefrontSyncPushDrafts: cfg.storefrontSyncPushDrafts,
+                  storefrontSyncAutoCreateCategory: cfg.storefrontSyncAutoCreateCategory,
+                  storefrontSyncDefaultCategorySlug:
+                    cfg.storefrontSyncDefaultCategorySlug.trim() || "fancy-saree",
+                  storefrontSyncPreserveStockOnUpdate:
+                    cfg.storefrontSyncPreserveStockOnUpdate,
+                },
+                ...(Object.keys(secrets).length ? { secrets } : {}),
+              });
+            }}
+            className="bento-glass rounded-[26px] p-6 md:p-7 space-y-5 max-w-3xl"
+          >
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Globe className="h-4 w-4 text-foreground" />
+                  <h2 className="font-display text-sm font-bold">
+                    ShiftNStyle Storefront Sync (shiftnstyle.com)
+                  </h2>
+                  <Badge
+                    variant={cfg.storefrontSyncMode === "disabled" ? "outline" : "success"}
+                    className="text-[10px]"
+                  >
+                    {cfg.storefrontSyncMode === "disabled"
+                      ? "Disabled"
+                      : cfg.storefrontSyncMode === "supabase_admin_auth"
+                        ? "Direct Auth (Zero Changes)"
+                        : cfg.storefrontSyncMode === "supabase_service_role"
+                          ? "Service Role"
+                          : "Webhook Push"}
+                  </Badge>
+                </div>
+                <p className="text-xs text-muted-foreground leading-relaxed">
+                  Automatically push approved products, AI gallery shots, variants, collections,
+                  and live/draft status changes directly to{" "}
+                  <strong className="text-foreground">shiftnstyle.com</strong> with{" "}
+                  <strong className="text-foreground">zero changes</strong> to the ShiftNStyle
+                  codebase or database schema.
+                </p>
+              </div>
+            </div>
+
+            {data.mediaBackend === "local-disk" && cfg.storefrontSyncMode !== "disabled" && (
+              <div className="bento-banner-amber flex items-start gap-2.5 rounded-2xl px-4 py-3 text-xs">
+                <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+                <span>
+                  Current media backend is <strong className="font-mono">local-disk</strong>.
+                  ShiftNStyle requires public <code className="font-mono text-[10px]">https://</code>{" "}
+                  image URLs (Supabase Storage or S3/R2). Local{" "}
+                  <code className="font-mono text-[10px]">/api/media/...</code> URLs are rejected
+                  before syncing.
+                </span>
+              </div>
+            )}
+
+            <div className="space-y-1.5">
+              <Label htmlFor="sf-sync-mode">Sync Mode</Label>
+              <Select
+                value={cfg.storefrontSyncMode}
+                onValueChange={(v) => {
+                  setLastSyncTestResult(null);
+                  patchCfg({ storefrontSyncMode: v as StorefrontSyncMode });
+                }}
+              >
+                <SelectTrigger id="sf-sync-mode" className="text-xs">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="disabled">Disabled (Local ShiftStudio Catalog Only)</SelectItem>
+                  <SelectItem value="supabase_admin_auth">
+                    Direct Supabase — Admin / Staff Login (Recommended · Zero Code Changes)
+                  </SelectItem>
+                  <SelectItem value="supabase_service_role">
+                    Direct Supabase — Genuine Service Role Key
+                  </SelectItem>
+                  <SelectItem value="webhook">
+                    Signed HTTPS Webhook (Requires Receiver Endpoint)
+                  </SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+
+            {(cfg.storefrontSyncMode === "supabase_admin_auth" ||
+              cfg.storefrontSyncMode === "supabase_service_role") && (
+              <div className="space-y-4 rounded-2xl border border-border/60 bg-muted/15 p-4">
+                <div className="space-y-1.5">
+                  <Label htmlFor="sf-sb-url">ShiftNStyle Supabase Project URL</Label>
+                  <Input
+                    id="sf-sb-url"
+                    type="url"
+                    value={cfg.storefrontSyncSupabaseUrl}
+                    onChange={(e) =>
+                      patchCfg({ storefrontSyncSupabaseUrl: e.target.value })
+                    }
+                    placeholder="https://pzphovpmynueemfrbxgh.supabase.co"
+                    className="font-mono text-xs"
+                  />
+                </div>
+
+                {cfg.storefrontSyncMode === "supabase_admin_auth" ? (
+                  <>
+                    <SecretInputRow
+                      id="sf-sb-anon"
+                      label="ShiftNStyle Anon / Publishable Key"
+                      status={data.secrets.storefrontSyncAnonKey}
+                      value={secretInputs.storefrontSyncAnonKey}
+                      onChange={(v) =>
+                        setSecretInputs((p) => ({ ...p, storefrontSyncAnonKey: v }))
+                      }
+                      onClear={() => clearSecret("storefrontSyncAnonKey")}
+                      placeholder="eyJ..."
+                      hint="Public anon key from ShiftNStyle Supabase project settings. Encrypted with AES-256-GCM at rest."
+                    />
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                      <div className="space-y-1.5">
+                        <Label htmlFor="sf-admin-email">
+                          ShiftNStyle Admin / Staff Email
+                        </Label>
+                        <Input
+                          id="sf-admin-email"
+                          type="email"
+                          autoComplete="off"
+                          value={cfg.storefrontSyncAdminEmail}
+                          onChange={(e) =>
+                            patchCfg({ storefrontSyncAdminEmail: e.target.value })
+                          }
+                          placeholder="admin@shiftnstyle.com"
+                          className="text-xs"
+                        />
+                        <p className="text-[11px] text-muted-foreground">
+                          Must have <code className="font-mono text-[10px]">admin</code> or{" "}
+                          <code className="font-mono text-[10px]">staff</code> in ShiftNStyle{" "}
+                          <code className="font-mono text-[10px]">user_roles</code>.
+                        </p>
+                      </div>
+                      <SecretInputRow
+                        id="sf-admin-password"
+                        label="ShiftNStyle Admin / Staff Password"
+                        status={data.secrets.storefrontSyncAdminPassword}
+                        value={secretInputs.storefrontSyncAdminPassword}
+                        onChange={(v) =>
+                          setSecretInputs((p) => ({
+                            ...p,
+                            storefrontSyncAdminPassword: v,
+                          }))
+                        }
+                        onClear={() => clearSecret("storefrontSyncAdminPassword")}
+                        placeholder="Account password…"
+                        hint="Signs in via HTTPS password grant and caches the short-lived JWT in memory."
+                      />
+                    </div>
+                  </>
+                ) : (
+                  <SecretInputRow
+                    id="sf-sb-service"
+                    label="ShiftNStyle Service Role Key (Genuine)"
+                    status={data.secrets.storefrontSyncServiceKey}
+                    value={secretInputs.storefrontSyncServiceKey}
+                    onChange={(v) =>
+                      setSecretInputs((p) => ({ ...p, storefrontSyncServiceKey: v }))
+                    }
+                    onClear={() => clearSecret("storefrontSyncServiceKey")}
+                    placeholder="eyJ... (role: service_role)"
+                    hint="Placeholder anon/publishable keys are automatically rejected. For Lovable Cloud projects where service_role is hidden, use Direct Admin / Staff Login mode instead."
+                  />
+                )}
+              </div>
+            )}
+
+            {cfg.storefrontSyncMode === "webhook" && (
+              <div className="space-y-4 rounded-2xl border border-border/60 bg-muted/15 p-4">
+                <div className="space-y-1.5">
+                  <Label htmlFor="sf-wh-url">ShiftNStyle Sync Webhook URL (HTTPS)</Label>
+                  <Input
+                    id="sf-wh-url"
+                    type="url"
+                    value={cfg.storefrontSyncWebhookUrl}
+                    onChange={(e) =>
+                      patchCfg({ storefrontSyncWebhookUrl: e.target.value })
+                    }
+                    placeholder="https://shiftnstyle.com/api/webhooks/shiftstudio"
+                    className="font-mono text-xs"
+                  />
+                </div>
+                <div className="space-y-2">
+                  <SecretInputRow
+                    id="sf-wh-secret"
+                    label="HMAC-SHA256 Signing Secret"
+                    status={data.secrets.storefrontSyncWebhookSecret}
+                    value={secretInputs.storefrontSyncWebhookSecret}
+                    onChange={(v) =>
+                      setSecretInputs((p) => ({ ...p, storefrontSyncWebhookSecret: v }))
+                    }
+                    onClear={() => clearSecret("storefrontSyncWebhookSecret")}
+                    placeholder="whsec_..."
+                    hint="Sent as X-ShiftStudio-Signature: sha256=... with automatic 1× retry on 429/5xx."
+                  />
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="h-7 px-2.5 text-[11px] gap-1"
+                    onClick={() => {
+                      const bytes = new Uint8Array(24);
+                      window.crypto.getRandomValues(bytes);
+                      const hex = Array.from(bytes, (b) =>
+                        b.toString(16).padStart(2, "0"),
+                      ).join("");
+                      setSecretInputs((p) => ({
+                        ...p,
+                        storefrontSyncWebhookSecret: `whsec_${hex}`,
+                      }));
+                      toast.info("Generated random webhook secret. Click Save to store it.");
+                    }}
+                  >
+                    <KeyRound className="h-3 w-3" />
+                    Generate random secret
+                  </Button>
+                </div>
+              </div>
+            )}
+
+            {cfg.storefrontSyncMode !== "disabled" && (
+              <div className="space-y-2.5">
+                <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
+                  Sync Policy &amp; Inventory Safety
+                </p>
+                <div className="grid grid-cols-1 gap-2">
+                  <label className="flex items-center justify-between gap-3 rounded-xl border border-border/60 bg-muted/20 px-3.5 py-2.5 text-xs cursor-pointer">
+                    <div>
+                      <p className="font-medium text-foreground">
+                        Preserve live variant stock on re-sync
+                      </p>
+                      <p className="text-[11px] text-muted-foreground">
+                        Upserts variants by SKU without overwriting live stock decremented by real
+                        orders. Removed variants are soft-deactivated (FK-safe).
+                      </p>
+                    </div>
+                    <Switch
+                      checked={cfg.storefrontSyncPreserveStockOnUpdate}
+                      onCheckedChange={(v) =>
+                        patchCfg({ storefrontSyncPreserveStockOnUpdate: v })
+                      }
+                    />
+                  </label>
+                  <label className="flex items-center justify-between gap-3 rounded-xl border border-border/60 bg-muted/20 px-3.5 py-2.5 text-xs cursor-pointer">
+                    <div>
+                      <p className="font-medium text-foreground">
+                        Also sync Draft publishes (as inactive products)
+                      </p>
+                      <p className="text-[11px] text-muted-foreground">
+                        When off, only &ldquo;Approve &amp; Publish Live&rdquo; pushes
+                        automatically. Drafts can still be pushed manually anytime.
+                      </p>
+                    </div>
+                    <Switch
+                      checked={cfg.storefrontSyncPushDrafts}
+                      onCheckedChange={(v) => patchCfg({ storefrontSyncPushDrafts: v })}
+                    />
+                  </label>
+                  <label className="flex items-center justify-between gap-3 rounded-xl border border-border/60 bg-muted/20 px-3.5 py-2.5 text-xs cursor-pointer">
+                    <div>
+                      <p className="font-medium text-foreground">
+                        Auto-create missing categories on ShiftNStyle
+                      </p>
+                      <p className="text-[11px] text-muted-foreground">
+                        Matches categories by slug. If off, falls back to the default category slug
+                        below so products stay visible on <code className="font-mono text-[10px]">/shop</code>.
+                      </p>
+                    </div>
+                    <Switch
+                      checked={cfg.storefrontSyncAutoCreateCategory}
+                      onCheckedChange={(v) =>
+                        patchCfg({ storefrontSyncAutoCreateCategory: v })
+                      }
+                    />
+                  </label>
+                </div>
+                <div className="space-y-1.5 pt-1 max-w-xs">
+                  <Label htmlFor="sf-default-cat">Fallback Category Slug</Label>
+                  <Input
+                    id="sf-default-cat"
+                    value={cfg.storefrontSyncDefaultCategorySlug}
+                    onChange={(e) =>
+                      patchCfg({ storefrontSyncDefaultCategorySlug: e.target.value })
+                    }
+                    placeholder="fancy-saree"
+                    className="font-mono text-xs"
+                  />
+                  <p className="text-[11px] text-muted-foreground">
+                    Used if a product&apos;s category cannot be matched on ShiftNStyle.
+                  </p>
+                </div>
+              </div>
+            )}
+
+            {lastSyncTestResult && (
+              <div
+                className={
+                  lastSyncTestResult.ok
+                    ? "bento-banner-info flex items-start gap-2.5 rounded-2xl px-4 py-3 text-xs"
+                    : "bento-banner-danger flex items-start gap-2.5 rounded-2xl px-4 py-3 text-xs"
+                }
+              >
+                {lastSyncTestResult.ok ? (
+                  <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5" />
+                ) : (
+                  <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+                )}
+                <span className="break-words">{lastSyncTestResult.message}</span>
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-border/50">
+              <div className="flex flex-wrap items-center gap-2">
+                {(cfg.storefrontSyncMode === "supabase_admin_auth" ||
+                  cfg.storefrontSyncMode === "supabase_service_role") && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={taxonomySyncMut.isPending || saveMut.isPending}
+                    onClick={() => taxonomySyncMut.mutate()}
+                    className="gap-1.5"
+                    title="Pull live categories & collections from ShiftNStyle into ShiftStudio (save credentials first)"
+                  >
+                    {taxonomySyncMut.isPending ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <RefreshCw className="h-3.5 w-3.5" />
+                    )}
+                    Pull Categories &amp; Collections
+                  </Button>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {cfg.storefrontSyncMode !== "disabled" && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={testMut.isPending || saveMut.isPending}
+                    onClick={() => testMut.mutate({ target: "shiftnstyle" })}
+                    className="gap-1.5"
+                    title="Verify saved credentials against ShiftNStyle (read-only)"
+                  >
+                    {testMut.isPending && testMut.variables?.target === "shiftnstyle" ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <PlugZap className="h-3.5 w-3.5" />
+                    )}
+                    Test Connection
+                  </Button>
+                )}
+                <Button type="submit" size="sm" disabled={saveMut.isPending} className="gap-1.5">
+                  <Save className="h-3.5 w-3.5" />
+                  Save Storefront Sync
+                </Button>
+              </div>
             </div>
           </form>
 

@@ -18,6 +18,7 @@ export const WEBHOOK_EVENTS = [
   "ticket.error",
   "ticket.published_live",
   "ticket.published_draft",
+  "ticket.status_updated",
   "ticket.rejected",
   "batch.completed",
 ] as const;
@@ -42,7 +43,11 @@ export type SecretFieldName =
   | "s3AccessKeyId"
   | "s3SecretAccessKey"
   | "outboundWebhookSecret"
-  | "cronSecret";
+  | "cronSecret"
+  | "storefrontSyncAnonKey"
+  | "storefrontSyncAdminPassword"
+  | "storefrontSyncServiceKey"
+  | "storefrontSyncWebhookSecret";
 
 export interface StudioConfig {
   // Brand & Queue profile
@@ -94,6 +99,20 @@ export interface StudioConfig {
   outboundWebhookEnabled: boolean;
   outboundWebhookUrl: string;
   outboundWebhookEvents: WebhookEventType[];
+
+  // Dedicated ShiftNStyle storefront sync (zero code changes via Supabase RLS or optional webhook)
+  storefrontSyncMode:
+    | "disabled"
+    | "supabase_admin_auth"
+    | "supabase_service_role"
+    | "webhook";
+  storefrontSyncSupabaseUrl: string;
+  storefrontSyncAdminEmail: string;
+  storefrontSyncWebhookUrl: string;
+  storefrontSyncPushDrafts: boolean;
+  storefrontSyncAutoCreateCategory: boolean;
+  storefrontSyncDefaultCategorySlug: string;
+  storefrontSyncPreserveStockOnUpdate: boolean;
 }
 
 export interface SecretStatus {
@@ -241,6 +260,31 @@ export function getDefaultStudioConfig(): StudioConfig {
       "ticket.error",
       "ticket.published_live",
     ],
+
+    storefrontSyncMode: (() => {
+      const raw = process.env.SHIFTNSTYLE_SYNC_MODE?.trim().toLowerCase();
+      if (
+        raw === "supabase_admin_auth" ||
+        raw === "supabase_service_role" ||
+        raw === "webhook"
+      ) {
+        return raw;
+      }
+      return "disabled";
+    })(),
+    storefrontSyncSupabaseUrl: (
+      process.env.SHIFTNSTYLE_SUPABASE_URL?.trim() || ""
+    ).replace(/\/+$/, ""),
+    storefrontSyncAdminEmail: process.env.SHIFTNSTYLE_ADMIN_EMAIL?.trim() || "",
+    storefrontSyncWebhookUrl: process.env.SHIFTNSTYLE_WEBHOOK_URL?.trim() || "",
+    storefrontSyncPushDrafts:
+      process.env.SHIFTNSTYLE_PUSH_DRAFTS?.trim().toLowerCase() !== "false",
+    storefrontSyncAutoCreateCategory:
+      process.env.SHIFTNSTYLE_AUTO_CREATE_CATEGORY?.trim().toLowerCase() !== "false",
+    storefrontSyncDefaultCategorySlug:
+      process.env.SHIFTNSTYLE_DEFAULT_CATEGORY_SLUG?.trim() || "fancy-saree",
+    storefrontSyncPreserveStockOnUpdate:
+      process.env.SHIFTNSTYLE_PRESERVE_STOCK_ON_UPDATE?.trim().toLowerCase() !== "false",
   };
 }
 
@@ -252,6 +296,10 @@ const ENV_SECRET_MAP: Record<SecretFieldName, string> = {
   s3SecretAccessKey: "S3_SECRET_ACCESS_KEY",
   outboundWebhookSecret: "OUTBOUND_WEBHOOK_SECRET",
   cronSecret: "CRON_SECRET",
+  storefrontSyncAnonKey: "SHIFTNSTYLE_SUPABASE_ANON_KEY",
+  storefrontSyncAdminPassword: "SHIFTNSTYLE_ADMIN_PASSWORD",
+  storefrontSyncServiceKey: "SHIFTNSTYLE_SUPABASE_SERVICE_ROLE_KEY",
+  storefrontSyncWebhookSecret: "SHIFTNSTYLE_WEBHOOK_SECRET",
 };
 
 const ALL_SECRET_FIELDS = Object.keys(ENV_SECRET_MAP) as SecretFieldName[];
@@ -311,6 +359,22 @@ export const UpdateStudioSettingsSchema = z.object({
       outboundWebhookEnabled: z.boolean().optional(),
       outboundWebhookUrl: z.string().trim().max(500).optional(),
       outboundWebhookEvents: z.array(z.enum(WEBHOOK_EVENTS)).max(12).optional(),
+
+      storefrontSyncMode: z
+        .enum([
+          "disabled",
+          "supabase_admin_auth",
+          "supabase_service_role",
+          "webhook",
+        ])
+        .optional(),
+      storefrontSyncSupabaseUrl: z.string().trim().max(300).optional(),
+      storefrontSyncAdminEmail: z.string().trim().max(200).optional(),
+      storefrontSyncWebhookUrl: z.string().trim().max(500).optional(),
+      storefrontSyncPushDrafts: z.boolean().optional(),
+      storefrontSyncAutoCreateCategory: z.boolean().optional(),
+      storefrontSyncDefaultCategorySlug: z.string().trim().max(140).optional(),
+      storefrontSyncPreserveStockOnUpdate: z.boolean().optional(),
     })
     .optional(),
   /**

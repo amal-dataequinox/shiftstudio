@@ -51,6 +51,7 @@ import type {
   PendingProductStatus,
   SceneStyle,
   SecondShotMode,
+  StorefrontSyncMeta,
   TicketSourceType,
 } from "@/lib/ai-queue/types";
 import { apiJson } from "@/lib/api-client";
@@ -176,6 +177,7 @@ export function AiQueueClient() {
   const [savingBusy, setSavingBusy] = useState(false);
   const [publishingBusy, setPublishingBusy] = useState(false);
   const [syncingDeqxBusy, setSyncingDeqxBusy] = useState(false);
+  const [syncingStorefrontBusy, setSyncingStorefrontBusy] = useState(false);
   const [postDeqxNoteOnPublish, setPostDeqxNoteOnPublish] = useState(true);
 
   const [draftBuf, setDraftBuf] = useState<CatalogProductDraft | null>(null);
@@ -622,6 +624,7 @@ export function AiQueueClient() {
         alreadyPublished: boolean;
         storefrontPath: string;
         createdCategory: { name: string } | null;
+        storefrontSync?: StorefrontSyncMeta | null;
       }>(`/api/ai-queue/tickets/${encodeURIComponent(selectedRecord.ticketId)}/publish`, {
         method: "POST",
         json: {
@@ -639,11 +642,34 @@ export function AiQueueClient() {
         const extra = res.createdCategory
           ? ` · created category "${res.createdCategory.name}"`
           : "";
-        toast.success(
-          mode === "live"
-            ? `Published live to catalog (${res.storefrontPath})${extra}`
-            : `Saved as catalog draft (${res.storefrontPath})${extra}`,
-        );
+        const sync = res.storefrontSync;
+        if (sync?.status === "synced") {
+          toast.success(
+            mode === "live"
+              ? `Published live & synced to ShiftNStyle (${sync.action})${extra}`
+              : `Saved draft & synced to ShiftNStyle (${sync.action})${extra}`,
+            sync.remoteUrl
+              ? {
+                  action: {
+                    label: "View ↗",
+                    onClick: () =>
+                      window.open(sync.remoteUrl!, "_blank", "noopener,noreferrer"),
+                  },
+                }
+              : undefined,
+          );
+        } else {
+          toast.success(
+            mode === "live"
+              ? `Published live to catalog (${res.storefrontPath})${extra}`
+              : `Saved as catalog draft (${res.storefrontPath})${extra}`,
+          );
+          if (sync?.status === "failed") {
+            toast.warning(
+              `Saved in ShiftStudio, but ShiftNStyle sync failed: ${sync.lastError || "unknown error"}. Use Retry Push in the draft panel.`,
+            );
+          }
+        }
       }
       await refreshAll();
       await qc.invalidateQueries({ queryKey: ["admin", "products"] });
@@ -651,6 +677,49 @@ export function AiQueueClient() {
       toast.error(err?.message ?? "Publish failed");
     } finally {
       setPublishingBusy(false);
+    }
+  };
+
+  const handleSyncStorefront = async (forceOverwriteStock = false) => {
+    if (!selectedRecord) return;
+    setSyncingStorefrontBusy(true);
+    try {
+      const res = await apiJson<{
+        ok: boolean;
+        ticketId: string;
+        storefrontSync: StorefrontSyncMeta | null;
+      }>(
+        `/api/ai-queue/tickets/${encodeURIComponent(selectedRecord.ticketId)}/storefront-sync`,
+        {
+          method: "POST",
+          json: { forceOverwriteStock },
+        },
+      );
+      const sync = res.storefrontSync;
+      if (sync?.status === "synced") {
+        toast.success(
+          `Synced to ShiftNStyle (${sync.action}${sync.remoteSlug ? ` · /products/${sync.remoteSlug}` : ""}).`,
+          sync.remoteUrl
+            ? {
+                action: {
+                  label: "Open Live ↗",
+                  onClick: () =>
+                    window.open(sync.remoteUrl!, "_blank", "noopener,noreferrer"),
+                },
+              }
+            : undefined,
+        );
+      } else {
+        toast.error(
+          sync?.lastError || "ShiftNStyle sync failed. Check Settings → Webhooks.",
+        );
+      }
+      await refreshAll();
+      await qc.invalidateQueries({ queryKey: ["admin", "products"] });
+    } catch (err: any) {
+      toast.error(err?.message ?? "ShiftNStyle sync failed");
+    } finally {
+      setSyncingStorefrontBusy(false);
     }
   };
 
@@ -1354,6 +1423,8 @@ export function AiQueueClient() {
                 onPostDeqxNoteChange={setPostDeqxNoteOnPublish}
                 onRetryDeqxSync={() => void handleRetryDeqxSync()}
                 syncingDeqx={syncingDeqxBusy}
+                onSyncStorefront={(force) => void handleSyncStorefront(Boolean(force))}
+                syncingStorefront={syncingStorefrontBusy}
                 onSaveEdits={() => void handleSaveEdits()}
                 onRegenerateDraft={() => void handleRegenerateDraft()}
                 onReject={() => void handleReject()}

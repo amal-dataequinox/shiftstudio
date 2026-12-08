@@ -229,6 +229,39 @@ export interface IngestMeta {
   externalMetadata: Record<string, string | number | boolean | null> | null;
 }
 
+export const STOREFRONT_SYNC_MODES = [
+  "disabled",
+  "supabase_admin_auth",
+  "supabase_service_role",
+  "webhook",
+] as const;
+
+export type StorefrontSyncMode = (typeof STOREFRONT_SYNC_MODES)[number];
+export type StorefrontSyncStatus = "synced" | "failed" | "skipped";
+export type StorefrontSyncAction =
+  | "created"
+  | "updated"
+  | "toggled"
+  | "deactivated"
+  | "skipped";
+
+export interface StorefrontSyncMeta {
+  mode: StorefrontSyncMode;
+  status: StorefrontSyncStatus;
+  action: StorefrontSyncAction;
+  remoteProductId: string | null;
+  remoteSlug: string | null;
+  remoteUrl: string | null;
+  remoteCategorySlug: string | null;
+  syncedIsActive: boolean | null;
+  attempts: number;
+  httpStatus: number | null;
+  lastSyncedAt: string | null;
+  lastAttemptAt: string;
+  lastError: string | null;
+  warnings?: string[];
+}
+
 export interface SourcePayloadMeta {
   deqxSubject: string;
   deqxDescription: string;
@@ -242,6 +275,7 @@ export interface SourcePayloadMeta {
   postDeqxInternalNote: boolean;
   existingDeqxNoteDetected: boolean;
   ingest?: IngestMeta;
+  storefrontSync?: StorefrontSyncMeta | null;
 }
 
 export interface PendingProductRecord {
@@ -309,6 +343,7 @@ export interface PublishedProductRecord {
   collection_ids: string[];
   faqs: ProductDraftFaq[];
   source_ticket_id?: string | null;
+  storefront_sync?: StorefrontSyncMeta | null;
   created_at: string;
   updated_at: string;
 }

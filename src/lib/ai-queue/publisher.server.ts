@@ -14,10 +14,13 @@ import {
 import {
   createOrFindLocalCategory,
   ensureUniqueProductSlug,
+  listPublishedProducts,
   loadCatalogRefs,
+  patchPendingProductFields,
   saveLocalPublishedProduct,
   upsertPendingProduct,
 } from "./store.server";
+import { syncProductToShiftNStyle } from "./storefront-sync.server";
 import {
   CatalogProductDraftSchema,
   slugifyText,
@@ -25,6 +28,7 @@ import {
   type ImageComparisonPair,
   type PendingProductRecord,
   type PublishedProductRecord,
+  type StorefrontSyncMeta,
 } from "./types";
 
 export interface PublishProductResult {
@@ -37,6 +41,7 @@ export interface PublishProductResult {
   galleryImages: string[];
   createdCategory: { id: string; slug: string; name: string } | null;
   deqxNote: DeqxInternalNoteResult | null;
+  storefrontSync: StorefrontSyncMeta | null;
   record: PendingProductRecord;
 }
 
@@ -131,6 +136,7 @@ export async function publishPendingProduct(params: {
     ensureSlug?: typeof ensureUniqueProductSlug;
     savePending?: typeof upsertPendingProduct;
     postDeqxNote?: typeof postDeqxInternalNote;
+    syncStorefront?: typeof syncProductToShiftNStyle;
     supabaseDb?: any;
   };
 }): Promise<PublishProductResult> {
@@ -140,6 +146,7 @@ export async function publishPendingProduct(params: {
   const ensureSlug = params.deps?.ensureSlug ?? ensureUniqueProductSlug;
   const savePending = params.deps?.savePending ?? upsertPendingProduct;
   const postNote = params.deps?.postDeqxNote ?? postDeqxInternalNote;
+  const syncStorefront = params.deps?.syncStorefront ?? syncProductToShiftNStyle;
 
   // Idempotency guard
   if (record.publishedProductId && !params.allowRepublish) {
@@ -155,6 +162,7 @@ export async function publishPendingProduct(params: {
       galleryImages: [],
       createdCategory: null,
       deqxNote: null,
+      storefrontSync: record.sourcePayload?.storefrontSync ?? null,
       record,
     };
   }
@@ -428,7 +436,10 @@ export async function publishPendingProduct(params: {
     updatedAt: nowIso,
   });
 
-  const { categories } = await loadCatalogRefs().catch(() => ({ categories: [] }));
+  const { categories, collections } = await loadCatalogRefs().catch(() => ({
+    categories: [],
+    collections: [],
+  }));
   const matchedCat =
     createdCategory ??
     (categoryId ? categories.find((c) => c.id === categoryId) ?? null : null);
@@ -442,14 +453,93 @@ export async function publishPendingProduct(params: {
     heroImage,
     imageRows,
     category: matchedCat,
+    collections,
     runtime,
   });
 
-  await dispatchLifecycleWebhook({
-    event: mode === "live" ? "ticket.published_live" : "ticket.published_draft",
-    callbackUrl: record.sourcePayload?.ingest?.callbackUrl,
-    payload: webhookPayload,
-  });
+  // Step 3: Non-fatal direct/webhook push to live ShiftNStyle (local commit stays durable on failure)
+  let storefrontSync: StorefrontSyncMeta | null =
+    savedRecord.sourcePayload?.storefrontSync ?? null;
+  let finalRecord = savedRecord;
+
+  const shouldRunSync =
+    runtime.config.storefrontSyncMode !== "disabled" ||
+    Boolean(params.deps?.syncStorefront);
+  if (shouldRunSync) {
+    try {
+      storefrontSync = await syncStorefront({
+        record: savedRecord,
+        webhookPayload,
+        mode,
+        runtime,
+      });
+    } catch (syncErr) {
+      const nowAttempt = new Date().toISOString();
+      storefrontSync = {
+        mode: runtime.config.storefrontSyncMode,
+        status: "failed",
+        action: "skipped",
+        remoteProductId: storefrontSync?.remoteProductId ?? null,
+        remoteSlug: storefrontSync?.remoteSlug ?? null,
+        remoteUrl: storefrontSync?.remoteUrl ?? null,
+        remoteCategorySlug: storefrontSync?.remoteCategorySlug ?? null,
+        syncedIsActive: storefrontSync?.syncedIsActive ?? null,
+        attempts: (storefrontSync?.attempts ?? 0) + 1,
+        httpStatus: null,
+        lastSyncedAt: storefrontSync?.lastSyncedAt ?? null,
+        lastAttemptAt: nowAttempt,
+        lastError: syncErr instanceof Error ? syncErr.message : String(syncErr),
+      };
+    }
+
+    if (storefrontSync) {
+      if (params.deps?.savePending) {
+        finalRecord = await savePending({
+          ...savedRecord,
+          sourcePayload: {
+            ...savedRecord.sourcePayload,
+            storefrontSync,
+          },
+        });
+      } else {
+        finalRecord = await patchPendingProductFields(savedRecord.ticketId, (cur) => ({
+          sourcePayload: {
+            ...cur.sourcePayload,
+            storefrontSync,
+          },
+        })).catch(() => ({
+          ...savedRecord,
+          sourcePayload: {
+            ...savedRecord.sourcePayload,
+            storefrontSync,
+          },
+        }));
+      }
+    }
+  }
+
+  const sameAsStorefrontWebhook =
+    runtime.config.storefrontSyncMode === "webhook" &&
+    Boolean(runtime.config.storefrontSyncWebhookUrl.trim()) &&
+    runtime.config.outboundWebhookUrl.trim() ===
+      runtime.config.storefrontSyncWebhookUrl.trim();
+
+  if (!sameAsStorefrontWebhook) {
+    await dispatchLifecycleWebhook({
+      event: mode === "live" ? "ticket.published_live" : "ticket.published_draft",
+      callbackUrl: record.sourcePayload?.ingest?.callbackUrl,
+      payload: webhookPayload,
+    });
+  } else if (record.sourcePayload?.ingest?.callbackUrl?.trim()) {
+    const cb = record.sourcePayload.ingest.callbackUrl.trim();
+    if (cb !== runtime.config.storefrontSyncWebhookUrl.trim()) {
+      await dispatchLifecycleWebhook({
+        event: mode === "live" ? "ticket.published_live" : "ticket.published_draft",
+        callbackUrl: cb,
+        payload: webhookPayload,
+      });
+    }
+  }
 
   return {
     alreadyPublished: false,
@@ -461,13 +551,90 @@ export async function publishPendingProduct(params: {
     galleryImages: promotedRefs,
     createdCategory,
     deqxNote,
-    record: savedRecord,
+    storefrontSync,
+    record: finalRecord,
   };
 }
 
 /**
+ * Rebuilds the canonical `schemaVersion: "2.0"` ShiftNStyle payload for an already APPROVED ticket.
+ * Shared by `POST /api/ai-queue/tickets/[ticketId]/storefront-sync` and `GET /api/v1/ingest/products/[ticketId]`.
+ */
+export async function buildPublishedPayloadForTicketRecord(
+  record: PendingProductRecord,
+  runtime?: ResolvedStudioRuntime,
+): Promise<{
+  payload: Record<string, unknown>;
+  mode: "live" | "draft";
+  slug: string;
+}> {
+  if (!record.publishedProductId || !record.productDraft) {
+    throw new Error(`Ticket "${record.ticketId}" has not been published yet.`);
+  }
+  const rt = runtime ?? (await getResolvedStudioRuntime());
+  const [{ categories, collections }, publishedList] = await Promise.all([
+    loadCatalogRefs().catch(() => ({ categories: [], collections: [] })),
+    listPublishedProducts({ active: "all" }).catch(() => []),
+  ]);
+
+  const published = publishedList.find(
+    (p) =>
+      p.id === record.publishedProductId ||
+      (record.publishedSlug && p.slug === record.publishedSlug),
+  );
+  const draft = record.productDraft;
+  const categoryId = published?.category_id ?? draft.category_id ?? null;
+  const matchedCat = categoryId
+    ? categories.find((c) => c.id === categoryId) ?? null
+    : null;
+
+  const imageRows =
+    published?.images && published.images.length > 0
+      ? published.images.map((img, idx) => ({
+          url: img.url,
+          alt: img.alt ?? `${draft.title} — view ${idx + 1}`,
+          sort_order: typeof img.sort_order === "number" ? img.sort_order : idx,
+        }))
+      : resolveSelectedCatalogImages(record.comparisonPairs).map((sel, idx) => ({
+          url: sel.sourceRef,
+          alt:
+            idx === 0
+              ? draft.hero_image_alt?.trim() || `${draft.title} — full-length view`
+              : idx === 1
+                ? draft.secondary_image_alt?.trim() || `${draft.title} — detail view`
+                : `${draft.title} — view ${idx + 1}`,
+          sort_order: idx,
+        }));
+
+  const heroImage =
+    published?.hero_image ?? imageRows[0]?.url ?? record.rawImageUrls[0] ?? "";
+  const slug = published?.slug ?? record.publishedSlug ?? draft.slug;
+  const mode: "live" | "draft" =
+    published !== undefined
+      ? published.is_active
+        ? "live"
+        : "draft"
+      : (record.publishMode ?? "draft");
+
+  const payload = buildPublishedCatalogWebhookPayload({
+    record,
+    draft,
+    productId: record.publishedProductId,
+    slug,
+    mode,
+    heroImage,
+    imageRows,
+    category: matchedCat,
+    collections,
+    runtime: rt,
+  });
+
+  return { payload, mode, slug };
+}
+
+/**
  * Builds the enriched `schemaVersion: "2.0"` ShiftNStyle catalog payload emitted on
- * `ticket.published_live` / `ticket.published_draft` webhooks and served by
+ * `ticket.published_live` / `ticket.published_draft` webhooks, direct storefront sync, and
  * `GET /api/v1/ingest/products/[ticketId]`, while preserving all `v1` top-level keys.
  */
 export function buildPublishedCatalogWebhookPayload(params: {
@@ -479,13 +646,37 @@ export function buildPublishedCatalogWebhookPayload(params: {
   heroImage: string;
   imageRows: Array<{ url: string; alt: string; sort_order: number }>;
   category?: { id: string; slug: string; name: string } | null;
+  collections?: Array<{ id: string; slug: string; name: string }>;
   runtime: ResolvedStudioRuntime;
 }): Record<string, unknown> {
-  const { record, draft, productId, slug, mode, heroImage, imageRows, category, runtime } =
-    params;
+  const {
+    record,
+    draft,
+    productId,
+    slug,
+    mode,
+    heroImage,
+    imageRows,
+    category,
+    collections = [],
+    runtime,
+  } = params;
   const primarySku = draft.variants[0]?.sku ?? record.ticketId;
   const promotedRefs = imageRows.map((img) => img.url);
   const storefrontBase = runtime.config.storefrontUrl.replace(/\/+$/, "");
+
+  const collectionIds = Array.isArray(draft.collection_ids) ? draft.collection_ids : [];
+  const colById = new Map(collections.map((c) => [c.id, c]));
+  const resolvedCollections = collectionIds
+    .map((id) => colById.get(id))
+    .filter((c): c is { id: string; slug: string; name: string } => Boolean(c))
+    .map((c) => ({ id: c.id, slug: c.slug, name: c.name }));
+  const collectionSlugs = Array.from(new Set(resolvedCollections.map((c) => c.slug)));
+
+  const attributesWithLink: Record<string, string> = {
+    ...(draft.attributes ?? {}),
+    shiftstudio_ticket_id: record.ticketId,
+  };
 
   return {
     // v1 backward-compatible top-level summary fields
@@ -507,13 +698,17 @@ export function buildPublishedCatalogWebhookPayload(params: {
     // v2 complete 1:1 shiftnstyle catalog object
     product: {
       id: productId,
+      target_product_id: record.sourcePayload?.storefrontSync?.remoteProductId ?? null,
       slug,
       title: draft.title.trim(),
       subtitle: draft.subtitle?.trim() || null,
       description: draft.description.trim() || null,
       brand: draft.brand?.trim() || runtime.config.brandName,
       category_id: category?.id ?? draft.category_id ?? null,
-      category_slug: category?.slug ?? draft.suggested_category_slug ?? null,
+      category_slug:
+        category?.slug ??
+        draft.suggested_category_slug ??
+        (record.productCategory ? slugifyText(record.productCategory) : null),
       category_name: category?.name ?? draft.suggested_category_name ?? record.productCategory,
       base_price: draft.base_price,
       compare_at_price:
@@ -526,7 +721,7 @@ export function buildPublishedCatalogWebhookPayload(params: {
       is_active: mode === "live",
       is_featured: false,
       tags: draft.tags ?? [],
-      attributes: draft.attributes ?? {},
+      attributes: attributesWithLink,
       meta_title: draft.meta_title?.trim() || null,
       meta_description: draft.meta_description?.trim() || null,
       images: imageRows.map((img) => ({
@@ -552,7 +747,9 @@ export function buildPublishedCatalogWebhookPayload(params: {
         low_stock_threshold: Math.max(0, Math.floor(v.low_stock_threshold ?? 5)),
         is_active: v.is_active !== false,
       })),
-      collection_ids: draft.collection_ids ?? [],
+      collection_ids: collectionIds,
+      collection_slugs: collectionSlugs,
+      collections: resolvedCollections,
       faqs: (draft.faqs ?? []).map((faq, idx) => ({
         question: faq.question.trim(),
         answer: faq.answer.trim(),
@@ -560,6 +757,11 @@ export function buildPublishedCatalogWebhookPayload(params: {
       })),
       source_ticket_id: record.ticketId,
       published_at: record.publishedAt ?? new Date().toISOString(),
+    },
+    syncOptions: {
+      autoCreateCategory: runtime.config.storefrontSyncAutoCreateCategory,
+      defaultCategorySlug: runtime.config.storefrontSyncDefaultCategorySlug,
+      preserveStockOnUpdate: runtime.config.storefrontSyncPreserveStockOnUpdate,
     },
     externalMetadata: record.sourcePayload?.ingest?.externalMetadata ?? null,
   };
