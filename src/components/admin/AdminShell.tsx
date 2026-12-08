@@ -44,11 +44,36 @@ interface WhoAmIResponse {
   storefrontUrl: string;
 }
 
+interface LiveQueuePulseItem {
+  id: string;
+  ticketId: string;
+  title: string | null;
+  sourceType: "deqx" | "manual" | "webhook" | "batch_cron";
+  status: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+interface LiveQueuePulseResponse {
+  total: number;
+  counts: {
+    ALL: number;
+    NEEDS_ATTENTION: number;
+    QUEUED: number;
+    PROCESSING_AI: number;
+    READY_FOR_REVIEW: number;
+    ERROR_AI_GENERATION: number;
+    APPROVED: number;
+    REJECTED: number;
+  };
+  items: LiveQueuePulseItem[];
+}
+
 const CRUMB_LABELS: Record<string, string> = {
   admin: "Overview",
   "ai-queue": "AI Product Queue",
   products: "Published Catalog",
-  automations: "Batch & Webhooks",
+  automations: "Push API & Webhooks",
   settings: "API Keys & Settings",
 };
 
@@ -57,11 +82,16 @@ export function AdminShell({ children }: { children: ReactNode }) {
   const router = useRouter();
   const qc = useQueryClient();
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const seenTicketIdsRef = useRef<Set<string> | null>(null);
+  const prevStatusesRef = useRef<Map<string, string>>(new Map());
+  const baselineCreatedMsRef = useRef<number>(0);
+  const prevDigestRef = useRef<string | null>(null);
 
   const [collapsed, setCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [globalQuery, setGlobalQuery] = useState("");
   const [dark, setDark] = useState(true);
+  const [unreadArrivals, setUnreadArrivals] = useState(0);
 
   useEffect(() => {
     const saved = window.localStorage.getItem("shiftstudio-theme");
@@ -69,6 +99,12 @@ export function AdminShell({ children }: { children: ReactNode }) {
     setDark(!isLight);
     document.documentElement.classList.toggle("dark", !isLight);
   }, []);
+
+  useEffect(() => {
+    if (pathname === "/admin/ai-queue" || pathname.startsWith("/admin/ai-queue/")) {
+      setUnreadArrivals(0);
+    }
+  }, [pathname]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -109,6 +145,187 @@ export function AdminShell({ children }: { children: ReactNode }) {
     retry: false,
     staleTime: 60_000,
   });
+
+  const queuePulseQ = useQuery({
+    queryKey: ["ai-queue", "live-pulse"],
+    queryFn: () =>
+      apiJson<LiveQueuePulseResponse>("/api/ai-queue/tickets?limit=15&summary=true"),
+    enabled: Boolean(whoamiQ.data?.isStaff),
+    refetchInterval: (query) => {
+      const c = query.state.data?.counts;
+      if (!c) return 15_000;
+      return (c.QUEUED ?? 0) > 0 || (c.PROCESSING_AI ?? 0) > 0 ? 6_000 : 15_000;
+    },
+    refetchIntervalInBackground: false,
+    retry: false,
+    staleTime: 5_000,
+  });
+
+  useEffect(() => {
+    const pulse = queuePulseQ.data;
+    if (!pulse) return;
+
+    const digest = `${pulse.counts.ALL}:${pulse.counts.QUEUED}:${pulse.counts.PROCESSING_AI}:${pulse.counts.READY_FOR_REVIEW}:${pulse.counts.ERROR_AI_GENERATION}:${pulse.counts.APPROVED}:${pulse.items[0]?.ticketId ?? ""}:${pulse.items[0]?.updatedAt ?? ""}`;
+
+    // First poll: seed seen IDs & status map silently so page loads never fire stale toasts.
+    if (seenTicketIdsRef.current === null) {
+      const initialSet = new Set<string>();
+      const initialStatuses = new Map<string, string>();
+      let maxCreated = 0;
+      for (const item of pulse.items) {
+        initialSet.add(item.ticketId);
+        initialStatuses.set(item.ticketId, item.status);
+        const ts = Date.parse(item.createdAt);
+        if (Number.isFinite(ts) && ts > maxCreated) maxCreated = ts;
+      }
+      seenTicketIdsRef.current = initialSet;
+      prevStatusesRef.current = initialStatuses;
+      baselineCreatedMsRef.current = maxCreated;
+      prevDigestRef.current = digest;
+      return;
+    }
+
+    const seen = seenTicketIdsRef.current;
+    const prevStatuses = prevStatusesRef.current;
+    const newArrivals: LiveQueuePulseItem[] = [];
+    const becameReady: LiveQueuePulseItem[] = [];
+    const becameError: LiveQueuePulseItem[] = [];
+    let anyApproved = false;
+
+    for (const item of pulse.items) {
+      const createdMs = Date.parse(item.createdAt);
+      const isFresh =
+        Number.isFinite(createdMs) && createdMs >= baselineCreatedMsRef.current;
+
+      if (!seen.has(item.ticketId)) {
+        seen.add(item.ticketId);
+        if (isFresh) {
+          newArrivals.push(item);
+        }
+        if (Number.isFinite(createdMs) && createdMs > baselineCreatedMsRef.current) {
+          baselineCreatedMsRef.current = createdMs;
+        }
+      } else {
+        const prev = prevStatuses.get(item.ticketId);
+        if (
+          prev &&
+          prev !== item.status &&
+          (prev === "QUEUED" || prev === "PROCESSING_AI")
+        ) {
+          if (item.status === "READY_FOR_REVIEW") becameReady.push(item);
+          else if (item.status === "ERROR_AI_GENERATION") becameError.push(item);
+          else if (item.status === "APPROVED") anyApproved = true;
+        }
+      }
+      prevStatuses.set(item.ticketId, item.status);
+    }
+
+    const isOnQueuePage =
+      pathname === "/admin/ai-queue" || pathname.startsWith("/admin/ai-queue/");
+
+    if (newArrivals.length > 0) {
+      if (!isOnQueuePage) {
+        setUnreadArrivals((n) => n + newArrivals.length);
+      }
+
+      const openTicket = (ticketId: string) => {
+        setUnreadArrivals(0);
+        router.push(`/admin/ai-queue?ticket=${encodeURIComponent(ticketId)}`);
+      };
+
+      if (newArrivals.length <= 3) {
+        for (const item of newArrivals) {
+          const isPush = item.sourceType === "webhook";
+          const label = item.title?.trim() || item.ticketId;
+          toast.info(isPush ? "New DEQX API Push arrived" : "New product in AI Queue", {
+            description: `${label} (${item.ticketId}) · ${
+              item.status === "READY_FOR_REVIEW"
+                ? "ready for review"
+                : "AI processing queued"
+            }`,
+            duration: 8_000,
+            action: {
+              label: "View",
+              onClick: () => openTicket(item.ticketId),
+            },
+          });
+        }
+      } else {
+        const pushCount = newArrivals.filter((i) => i.sourceType === "webhook").length;
+        toast.info(`${newArrivals.length} new products arrived`, {
+          description:
+            pushCount > 0
+              ? `${pushCount} via DEQX API Push — AI queue updated automatically.`
+              : "AI queue updated automatically.",
+          duration: 8_000,
+          action: {
+            label: "Open Queue",
+            onClick: () => {
+              setUnreadArrivals(0);
+              router.push("/admin/ai-queue");
+            },
+          },
+        });
+      }
+    }
+
+    if (becameReady.length === 1) {
+      const item = becameReady[0];
+      toast.success("AI shots ready for review", {
+        description: `${item.title?.trim() || item.ticketId} (${item.ticketId})`,
+        duration: 7_000,
+        action: {
+          label: "Review",
+          onClick: () => {
+            setUnreadArrivals(0);
+            router.push(`/admin/ai-queue?ticket=${encodeURIComponent(item.ticketId)}`);
+          },
+        },
+      });
+    } else if (becameReady.length > 1) {
+      toast.success(`${becameReady.length} products ready for review`, {
+        duration: 7_000,
+        action: {
+          label: "Open Queue",
+          onClick: () => {
+            setUnreadArrivals(0);
+            router.push("/admin/ai-queue");
+          },
+        },
+      });
+    }
+
+    if (becameError.length > 0) {
+      const first = becameError[0];
+      toast.error(
+        becameError.length === 1
+          ? `AI generation failed for ${first.ticketId}`
+          : `${becameError.length} AI jobs need attention`,
+        {
+          description: first.title?.trim() || undefined,
+          duration: 8_000,
+          action: {
+            label: "Inspect",
+            onClick: () =>
+              router.push(`/admin/ai-queue?ticket=${encodeURIComponent(first.ticketId)}`),
+          },
+        },
+      );
+    }
+
+    if (prevDigestRef.current !== digest) {
+      prevDigestRef.current = digest;
+      void qc.invalidateQueries({ queryKey: ["ai-queue", "list"] });
+      void qc.invalidateQueries({ queryKey: ["admin", "dashboard"] });
+      void qc.invalidateQueries({ queryKey: ["admin", "automations"] });
+      if (newArrivals.some((i) => i.sourceType === "webhook")) {
+        void qc.invalidateQueries({ queryKey: ["admin", "api-keys"] });
+      }
+      if (anyApproved) {
+        void qc.invalidateQueries({ queryKey: ["admin", "products"] });
+      }
+    }
+  }, [queuePulseQ.data, pathname, qc, router]);
 
   const claimMut = useMutation({
     mutationFn: () => apiJson<{ ok: boolean }>("/api/auth/whoami", { method: "POST" }),
@@ -223,7 +440,12 @@ export function AdminShell({ children }: { children: ReactNode }) {
     exact ? pathname === href : pathname === href || pathname.startsWith(`${href}/`);
 
   const segments = pathname.split("/").filter(Boolean);
+  const pulseCounts = queuePulseQ.data?.counts;
+  const activeProcessingCount =
+    (pulseCounts?.QUEUED ?? 0) + (pulseCounts?.PROCESSING_AI ?? 0);
+  const readyReviewCount = pulseCounts?.READY_FOR_REVIEW ?? 0;
   const hasAlert = Boolean(diagQ.data?.tokenExpiryWarning);
+  const hasBellSignal = hasAlert || unreadArrivals > 0 || activeProcessingCount > 0;
   const aiIsLive = diagQ.data?.aiProvider !== "mock";
   const dbLabel =
     (diagQ.data?.dbBackend ?? me.dbBackend) === "supabase" ? "Supabase" : "Local JSON";
@@ -233,12 +455,30 @@ export function AdminShell({ children }: { children: ReactNode }) {
     showText: boolean,
   ) => {
     const active = isActive(item.href, item.exact);
+    const isQueueItem = item.href === "/admin/ai-queue";
+    const showCollapsedDot =
+      !showText &&
+      isQueueItem &&
+      (activeProcessingCount > 0 || unreadArrivals > 0 || readyReviewCount > 0);
+    const queueBadgeTooltip = isQueueItem
+      ? activeProcessingCount > 0
+        ? `${item.label} (${activeProcessingCount} processing)`
+        : unreadArrivals > 0
+          ? `${item.label} (${unreadArrivals} new arrival${unreadArrivals === 1 ? "" : "s"})`
+          : readyReviewCount > 0
+            ? `${item.label} (${readyReviewCount} ready for review)`
+            : item.label
+      : item.label;
+
     return (
       <Link
         key={item.href}
         href={item.href}
-        title={!showText ? item.label : undefined}
-        onClick={() => setMobileOpen(false)}
+        title={!showText ? queueBadgeTooltip : undefined}
+        onClick={() => {
+          setMobileOpen(false);
+          if (isQueueItem) setUnreadArrivals(0);
+        }}
         aria-current={active ? "page" : undefined}
         className={cn(
           "group relative flex items-center gap-3 rounded-2xl px-3.5 py-2.5 text-[13px] transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0b1933]/55 dark:focus-visible:ring-[#f1f4f9]/60",
@@ -254,18 +494,58 @@ export function AdminShell({ children }: { children: ReactNode }) {
             className="absolute left-0 top-1/2 h-5 w-[3px] -translate-y-1/2 rounded-r-full bg-gradient-to-b from-[#2c4f8a] via-[#0b1933] to-[#060f20] dark:from-white dark:via-[#eef2f8] dark:to-[#9eb3d6] dark:shadow-[0_0_12px_rgba(241,244,249,0.85)]"
           />
         )}
-        <item.icon
-          className={cn(
-            "h-[17px] w-[17px] shrink-0 transition-colors",
-            active
-              ? "text-[#0b1933] dark:text-[#f8f9fc]"
-              : "text-muted-foreground group-hover:text-[#0b1933] dark:group-hover:text-[#eef2f8]",
+        <span className="relative inline-flex shrink-0">
+          <item.icon
+            className={cn(
+              "h-[17px] w-[17px] shrink-0 transition-colors",
+              active
+                ? "text-[#0b1933] dark:text-[#f8f9fc]"
+                : "text-muted-foreground group-hover:text-[#0b1933] dark:group-hover:text-[#eef2f8]",
+            )}
+          />
+          {showCollapsedDot && (
+            <span className="absolute -right-1 -top-1 flex h-2 w-2">
+              {(activeProcessingCount > 0 || unreadArrivals > 0) && (
+                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-[#0b1933] dark:bg-[#f4f6fb] opacity-80" />
+              )}
+              <span className="relative inline-flex h-2 w-2 rounded-full bg-[#0b1933] dark:bg-[#f4f6fb] ring-1 ring-background" />
+            </span>
           )}
-        />
+        </span>
         {showText && (
           <span className="flex min-w-0 flex-1 items-center justify-between gap-2">
             <span className="truncate">{item.label}</span>
-            {item.sub && (
+            {isQueueItem && activeProcessingCount > 0 ? (
+              <span
+                title={`${activeProcessingCount} job${activeProcessingCount === 1 ? "" : "s"} running`}
+                className="inline-flex items-center gap-1.5 rounded-full bg-[#0b1933] px-2 py-0.5 font-mono text-[9.5px] font-semibold tabular-nums text-[#f6f8fc] dark:bg-[#f1f4f9] dark:text-[#071124] shadow-[0_0_12px_-3px_rgba(11,25,51,0.45)] dark:shadow-[0_0_12px_-3px_rgba(241,244,249,0.75)]"
+              >
+                <span className="relative flex h-1.5 w-1.5">
+                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-[#f6f8fc] dark:bg-[#071124] opacity-75" />
+                  <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-[#f6f8fc] dark:bg-[#071124]" />
+                </span>
+                {activeProcessingCount}
+              </span>
+            ) : isQueueItem && unreadArrivals > 0 ? (
+              <span
+                title={`${unreadArrivals} new arrival${unreadArrivals === 1 ? "" : "s"}`}
+                className="inline-flex items-center rounded-full bg-[#0b1933] px-2 py-0.5 font-mono text-[9.5px] font-semibold tabular-nums text-[#f6f8fc] dark:bg-[#f1f4f9] dark:text-[#071124] shadow-[0_0_12px_-3px_rgba(11,25,51,0.45)] dark:shadow-[0_0_12px_-3px_rgba(241,244,249,0.75)]"
+              >
+                +{unreadArrivals}
+              </span>
+            ) : isQueueItem && readyReviewCount > 0 ? (
+              <span
+                title={`${readyReviewCount} ready for review`}
+                className={cn(
+                  "rounded-full border px-2 py-0.5 font-mono text-[9.5px] font-semibold tabular-nums",
+                  active
+                    ? "border-[#0b1933]/30 bg-[#0b1933]/12 text-[#0b1933] dark:border-[#f1f4f9]/40 dark:bg-[#071124]/90 dark:text-[#f4f6fb]"
+                    : "border-[#0b1933]/20 bg-[#0b1933]/[0.06] text-[#0b1933] dark:border-[#f1f4f9]/25 dark:bg-[#f1f4f9]/10 dark:text-[#f4f6fb]",
+                )}
+              >
+                {readyReviewCount}
+              </span>
+            ) : item.sub ? (
               <span
                 className={cn(
                   "rounded-full border px-2 py-0.5 text-[9.5px] font-medium tracking-wide",
@@ -276,7 +556,7 @@ export function AdminShell({ children }: { children: ReactNode }) {
               >
                 {item.sub}
               </span>
-            )}
+            ) : null}
           </span>
         )}
       </Link>
@@ -368,8 +648,13 @@ export function AdminShell({ children }: { children: ReactNode }) {
                   Push API
                 </span>
               </div>
-              <p className="mt-1.5 truncate text-[10px] text-muted-foreground">
-                Storage · <span className="text-foreground/90 font-medium">{dbLabel}</span>
+              <p className="mt-1.5 flex items-center justify-between gap-2 text-[10px] text-muted-foreground">
+                <span className="truncate">
+                  Storage · <span className="text-foreground/90 font-medium">{dbLabel}</span>
+                </span>
+                <span className="shrink-0 font-mono text-[9px] text-foreground/75">
+                  {activeProcessingCount > 0 ? `${activeProcessingCount} running` : "Live · 15s"}
+                </span>
               </p>
             </div>
           )}
@@ -536,17 +821,44 @@ export function AdminShell({ children }: { children: ReactNode }) {
             </Button>
 
             <Link
-              href="/admin/settings"
+              href={
+                unreadArrivals > 0 || activeProcessingCount > 0
+                  ? "/admin/ai-queue"
+                  : "/admin/settings"
+              }
+              onClick={() => {
+                if (unreadArrivals > 0) setUnreadArrivals(0);
+              }}
               className="relative inline-flex h-9 w-9 items-center justify-center rounded-full text-muted-foreground transition hover:bg-accent hover:text-foreground"
-              aria-label="Alerts and diagnostics"
-              title={hasAlert ? diagQ.data?.tokenExpiryWarning ?? "Action needed" : "System settings"}
+              aria-label={
+                unreadArrivals > 0
+                  ? `${unreadArrivals} new queue arrivals`
+                  : activeProcessingCount > 0
+                    ? `${activeProcessingCount} AI jobs processing`
+                    : "Alerts and diagnostics"
+              }
+              title={
+                unreadArrivals > 0
+                  ? `${unreadArrivals} new arrival${unreadArrivals === 1 ? "" : "s"} — open AI Queue`
+                  : activeProcessingCount > 0
+                    ? `${activeProcessingCount} AI job${activeProcessingCount === 1 ? "" : "s"} running — open AI Queue`
+                    : hasAlert
+                      ? diagQ.data?.tokenExpiryWarning ?? "Action needed"
+                      : "System settings"
+              }
             >
               <Bell className="h-4 w-4" />
-              {hasAlert && (
-                <span className="absolute right-2 top-2 flex h-2 w-2">
-                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-[#0b1933] dark:bg-[#f4f6fb] opacity-80" />
-                  <span className="relative inline-flex h-2 w-2 rounded-full bg-[#0b1933] dark:bg-[#f4f6fb] ring-2 ring-background" />
+              {unreadArrivals > 0 ? (
+                <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-[#0b1933] px-1 font-mono text-[9px] font-bold leading-none text-[#f6f8fc] ring-2 ring-background dark:bg-[#f1f4f9] dark:text-[#071124]">
+                  {unreadArrivals > 9 ? "9+" : unreadArrivals}
                 </span>
+              ) : (
+                hasBellSignal && (
+                  <span className="absolute right-2 top-2 flex h-2 w-2">
+                    <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-[#0b1933] dark:bg-[#f4f6fb] opacity-80" />
+                    <span className="relative inline-flex h-2 w-2 rounded-full bg-[#0b1933] dark:bg-[#f4f6fb] ring-2 ring-background" />
+                  </span>
+                )
               )}
             </Link>
 

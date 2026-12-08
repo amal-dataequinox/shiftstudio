@@ -21,6 +21,24 @@ export async function GET(request: Request) {
       offset: searchParams.get("offset") ? Number(searchParams.get("offset")) : 0,
     });
 
+    const isSummary = searchParams.get("summary") === "true";
+    if (isSummary) {
+      const listing = await listPendingProducts(parsed);
+      return NextResponse.json({
+        total: listing.total,
+        counts: listing.counts,
+        items: listing.items.map((item) => ({
+          id: item.id,
+          ticketId: item.ticketId,
+          title: item.title,
+          sourceType: item.sourceType,
+          status: item.status,
+          createdAt: item.createdAt,
+          updatedAt: item.updatedAt,
+        })),
+      });
+    }
+
     const [listing, refs] = await Promise.all([
       listPendingProducts(parsed),
       loadCatalogRefs(),
