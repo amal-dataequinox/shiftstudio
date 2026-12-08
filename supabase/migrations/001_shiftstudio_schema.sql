@@ -539,30 +539,48 @@ VALUES (
 )
 ON CONFLICT (id) DO NOTHING;
 
-DROP POLICY IF EXISTS "ai_queue_media_public_read" ON storage.objects;
-CREATE POLICY "ai_queue_media_public_read" ON storage.objects
-  FOR SELECT USING (bucket_id = 'ai-queue-media');
+DO $$
+BEGIN
+  DROP POLICY IF EXISTS "ai_queue_media_public_read" ON storage.objects;
+  CREATE POLICY "ai_queue_media_public_read" ON storage.objects
+    FOR SELECT USING (bucket_id = 'ai-queue-media');
 
-DROP POLICY IF EXISTS "ai_queue_media_staff_write" ON storage.objects;
-CREATE POLICY "ai_queue_media_staff_write" ON storage.objects
-  FOR INSERT TO authenticated
-  WITH CHECK (
-    bucket_id = 'ai-queue-media'
-    AND (public.has_role(auth.uid(), 'admin') OR public.has_role(auth.uid(), 'staff'))
-  );
+  DROP POLICY IF EXISTS "ai_queue_media_staff_write" ON storage.objects;
+  CREATE POLICY "ai_queue_media_staff_write" ON storage.objects
+    FOR INSERT TO authenticated
+    WITH CHECK (
+      bucket_id = 'ai-queue-media'
+      AND (public.has_role(auth.uid(), 'admin') OR public.has_role(auth.uid(), 'staff'))
+    );
 
-DROP POLICY IF EXISTS "ai_queue_media_staff_update" ON storage.objects;
-CREATE POLICY "ai_queue_media_staff_update" ON storage.objects
-  FOR UPDATE TO authenticated
-  USING (
-    bucket_id = 'ai-queue-media'
-    AND (public.has_role(auth.uid(), 'admin') OR public.has_role(auth.uid(), 'staff'))
-  );
+  DROP POLICY IF EXISTS "ai_queue_media_staff_update" ON storage.objects;
+  CREATE POLICY "ai_queue_media_staff_update" ON storage.objects
+    FOR UPDATE TO authenticated
+    USING (
+      bucket_id = 'ai-queue-media'
+      AND (public.has_role(auth.uid(), 'admin') OR public.has_role(auth.uid(), 'staff'))
+    );
 
-DROP POLICY IF EXISTS "ai_queue_media_staff_delete" ON storage.objects;
-CREATE POLICY "ai_queue_media_staff_delete" ON storage.objects
-  FOR DELETE TO authenticated
-  USING (
-    bucket_id = 'ai-queue-media'
-    AND (public.has_role(auth.uid(), 'admin') OR public.has_role(auth.uid(), 'staff'))
-  );
+  DROP POLICY IF EXISTS "ai_queue_media_staff_delete" ON storage.objects;
+  CREATE POLICY "ai_queue_media_staff_delete" ON storage.objects
+    FOR DELETE TO authenticated
+    USING (
+      bucket_id = 'ai-queue-media'
+      AND (public.has_role(auth.uid(), 'admin') OR public.has_role(auth.uid(), 'staff'))
+    );
+EXCEPTION
+  WHEN insufficient_privilege THEN
+    RAISE NOTICE 'Skipped storage.objects policies due to table ownership; service_role uploads and public bucket reads still work.';
+END $$;
+
+-- Backfill profiles for any auth user created before this migration ran
+INSERT INTO public.profiles (id, email, full_name)
+SELECT
+  id,
+  email,
+  COALESCE(raw_user_meta_data->>'full_name', raw_user_meta_data->>'name')
+FROM auth.users
+ON CONFLICT (id) DO NOTHING;
+
+-- Refresh PostgREST schema cache immediately
+NOTIFY pgrst, 'reload schema';
