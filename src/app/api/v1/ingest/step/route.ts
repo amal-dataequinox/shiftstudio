@@ -114,7 +114,14 @@ export async function POST(request: Request) {
     }
 
     after(async () => {
-      await runAndChain();
+      try {
+        await runAndChain();
+      } catch (bgErr) {
+        console.error(
+          `[ShiftStudio Ingest] Uncaught after() error on step=${input.step} ticket=${input.ticketId}:`,
+          bgErr instanceof Error ? bgErr.message : String(bgErr),
+        );
+      }
     });
 
     return NextResponse.json(

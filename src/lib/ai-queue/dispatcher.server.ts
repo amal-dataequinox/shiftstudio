@@ -466,10 +466,15 @@ export async function executeIngestStep(params: {
       : undefined;
   const configuredPreset = existing.sourcePayload?.backdropPreset;
 
+  const stepStartedAt = Date.now();
+  console.info(
+    `[ShiftStudio Ingest] Executing step=${params.step} ticket=${existing.ticketId} nonce=${params.runNonce.slice(0, 8)}`,
+  );
+
   try {
     if (params.step === "shot0_and_draft") {
       await touchHeartbeat(existing.ticketId, "shot0_and_draft", params.runNonce);
-      await Promise.allSettled([
+      const tasks: Array<Promise<unknown>> = [
         generateSingleShotStep({
           ticketId: existing.ticketId,
           shotIndex: 0,
@@ -479,12 +484,20 @@ export async function executeIngestStep(params: {
           customInstructionsOverride: customInstructions,
           providerOverride,
         }),
-        generateProductDraftStep({
-          ticketId: existing.ticketId,
-          providerOverride,
-        }),
-      ]);
+      ];
+      if (!existing.productDraft) {
+        tasks.push(
+          generateProductDraftStep({
+            ticketId: existing.ticketId,
+            providerOverride,
+          }),
+        );
+      }
+      await Promise.allSettled(tasks);
       const updated = await touchHeartbeat(existing.ticketId, "shot1", params.runNonce);
+      console.info(
+        `[ShiftStudio Ingest] Completed step=shot0_and_draft ticket=${existing.ticketId} in ${Date.now() - stepStartedAt}ms -> next=shot1`,
+      );
       return { status: "executed", nextStep: "shot1", record: updated };
     }
 
@@ -501,6 +514,9 @@ export async function executeIngestStep(params: {
         providerOverride,
       });
       const updated = await touchHeartbeat(existing.ticketId, "finalize", params.runNonce);
+      console.info(
+        `[ShiftStudio Ingest] Completed step=shot1 ticket=${existing.ticketId} in ${Date.now() - stepStartedAt}ms -> next=finalize`,
+      );
       return { status: "executed", nextStep: "finalize", record: updated };
     }
 
@@ -508,9 +524,15 @@ export async function executeIngestStep(params: {
     await touchHeartbeat(existing.ticketId, "finalize", params.runNonce);
     const finalized = await finalizeTicketStep({ ticketId: existing.ticketId });
     const afterAutoPublish = await evaluateAndRunAutoPublish(finalized);
+    console.info(
+      `[ShiftStudio Ingest] Completed step=finalize ticket=${existing.ticketId} status=${afterAutoPublish.status} in ${Date.now() - stepStartedAt}ms`,
+    );
     return { status: "executed", nextStep: null, record: afterAutoPublish };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
+    console.error(
+      `[ShiftStudio Ingest] Error in step=${params.step} ticket=${existing.ticketId}: ${message}`,
+    );
     const failed = await patchPendingProductFields(existing.ticketId, (cur) => ({
       status: "ERROR_AI_GENERATION",
       needsManualAttention: true,
@@ -542,6 +564,8 @@ export async function triggerSignedStepCallback(params: {
   runNonce: string;
   fetchImpl?: typeof fetch;
   markFailedOnExhaustion?: boolean;
+  timeoutMs?: number;
+  maxAttemptsPerOrigin?: number;
 }): Promise<boolean> {
   const token = signIngestStepToken({
     ticketId: params.ticketId,
@@ -565,11 +589,14 @@ export async function triggerSignedStepCallback(params: {
     ),
   );
   const fetchFn = params.fetchImpl ?? fetch;
+  const timeoutMs = params.timeoutMs ?? 20_000;
+  const maxAttempts = Math.max(1, params.maxAttemptsPerOrigin ?? 2);
   const failures: string[] = [];
 
   for (const candidate of origins) {
     const url = `${candidate}/api/v1/ingest/step`;
-    for (let attempt = 1; attempt <= 2; attempt += 1) {
+    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      const t0 = Date.now();
       try {
         const res = await fetchFn(url, {
           method: "POST",
@@ -580,7 +607,7 @@ export async function triggerSignedStepCallback(params: {
             step: params.step,
             runNonce: params.runNonce,
           }),
-          signal: AbortSignal.timeout(20_000),
+          signal: AbortSignal.timeout(timeoutMs),
         });
 
         // Never follow 3xx redirects (e.g. Vercel SSO deployment protection -> vercel.com/sso-api)
@@ -599,6 +626,9 @@ export async function triggerSignedStepCallback(params: {
           }
           const json = (await res.json().catch(() => null)) as { ok?: unknown } | null;
           if (json && json.ok === true) {
+            console.info(
+              `[ShiftStudio Ingest] Step callback accepted: step=${params.step} ticket=${params.ticketId} origin=${candidate} http=${res.status} ms=${Date.now() - t0}`,
+            );
             return true;
           }
           failures.push(`${candidate} -> HTTP ${res.status} missing ok:true`);
@@ -607,7 +637,7 @@ export async function triggerSignedStepCallback(params: {
 
         failures.push(`${candidate} -> HTTP ${res.status}`);
         // Retry once only on transient 5xx / 429
-        if ((res.status >= 500 || res.status === 429) && attempt === 1) {
+        if ((res.status >= 500 || res.status === 429) && attempt < maxAttempts) {
           await new Promise((r) => setTimeout(r, 500));
           continue;
         }
@@ -615,7 +645,7 @@ export async function triggerSignedStepCallback(params: {
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         failures.push(`${candidate} -> ${msg}`);
-        if (attempt === 1) {
+        if (attempt < maxAttempts) {
           await new Promise((r) => setTimeout(r, 500));
           continue;
         }
@@ -696,7 +726,9 @@ async function runNodeWorkerJob(ticketId: string, runNonce: string): Promise<voi
 /**
  * Initiates Step 2 (asynchronous AI processing) right after Step 1 commits a durable `QUEUED` row.
  * - `node_worker`: Atomically claims & pushes into the bounded in-process queue via `setImmediate` (HTTP 202 returns immediately).
- * - `vercel_after`: Atomically claims & chains `POST /api/v1/ingest/step` inside Next.js `after()`.
+ * - `vercel_after`: Atomically claims & sends a fast `202 Accepted` handoff directly to `POST /api/v1/ingest/step`
+ *   (~100–250ms, confirming the worker Lambda started before returning to DEQX). If the inline handshake misses
+ *   (e.g. cold start), schedules one resilient retry inside Next.js `after()`.
  */
 export async function dispatchIngestTicket(params: {
   ticketId: string;
@@ -704,10 +736,12 @@ export async function dispatchIngestTicket(params: {
   scheduleAfter?: (fn: () => Promise<void> | void) => void;
   allowStaleClaim?: boolean;
   incrementAutoRetry?: boolean;
+  deferCallback?: boolean;
 }): Promise<{
   dispatched: boolean;
   mode: IngestDispatchMode;
   runNonce: string | null;
+  handoff?: "accepted" | "deferred_retry" | "queued_worker";
   reason?: string;
 }> {
   const mode = resolveIngestDispatchMode();
@@ -736,34 +770,57 @@ export async function dispatchIngestTicket(params: {
     const [primaryOrigin, ...fallbackOrigins] = resolveInternalCallbackCandidates(
       params.requestOrigin,
     );
-    const runTask = () =>
+    const ticketId = claim.record.ticketId;
+
+    // Confirm the fast (~150ms) `202 Accepted` handoff inline before returning to caller so
+    // the remote `/api/v1/ingest/step` Lambda is guaranteed running even before this response ends.
+    if (!params.deferCallback) {
+      const acceptedInline = await triggerSignedStepCallback({
+        origin: primaryOrigin,
+        fallbackOrigins,
+        ticketId,
+        step: "shot0_and_draft",
+        runNonce,
+        timeoutMs: 8_000,
+        maxAttemptsPerOrigin: 1,
+        markFailedOnExhaustion: false,
+      });
+      if (acceptedInline) {
+        return { dispatched: true, mode, runNonce, handoff: "accepted" };
+      }
+    }
+
+    const runRetryTask = () =>
       triggerSignedStepCallback({
         origin: primaryOrigin,
         fallbackOrigins,
-        ticketId: claim.record!.ticketId,
+        ticketId,
         step: "shot0_and_draft",
         runNonce,
+        timeoutMs: 20_000,
+        maxAttemptsPerOrigin: 2,
+        markFailedOnExhaustion: true,
       }).then(() => undefined);
 
     if (params.scheduleAfter) {
-      params.scheduleAfter(runTask);
+      params.scheduleAfter(runRetryTask);
     } else {
       try {
         const nextServer = await import("next/server");
         if (typeof nextServer.after === "function") {
-          nextServer.after(runTask);
+          nextServer.after(runRetryTask);
         } else {
           setImmediate(() => {
-            void runTask();
+            void runRetryTask();
           });
         }
       } catch {
         setImmediate(() => {
-          void runTask();
+          void runRetryTask();
         });
       }
     }
-    return { dispatched: true, mode, runNonce };
+    return { dispatched: true, mode, runNonce, handoff: "deferred_retry" };
   }
 
   // node_worker mode
@@ -776,7 +833,97 @@ export async function dispatchIngestTicket(params: {
     queue.push({ ticketId: claim.record.ticketId, runNonce });
   }
   setImmediate(pumpNodeWorkerQueue);
-  return { dispatched: true, mode, runNonce };
+  return { dispatched: true, mode, runNonce, handoff: "queued_worker" };
+}
+
+export function extractRequestOriginFromHeaders(request: Request): string {
+  const proto =
+    request.headers.get("x-forwarded-proto")?.split(",")[0]?.trim() ||
+    (() => {
+      try {
+        return new URL(request.url).protocol.replace(":", "");
+      } catch {
+        return "https";
+      }
+    })();
+  const host =
+    request.headers.get("x-forwarded-host")?.split(",")[0]?.trim() ||
+    request.headers.get("host")?.trim() ||
+    (() => {
+      try {
+        return new URL(request.url).host;
+      } catch {
+        return "localhost:3000";
+      }
+    })();
+  return `${proto}://${host}`;
+}
+
+export function hasRecoverableIngestRecord(
+  records: ReadonlyArray<{
+    status: string;
+    createdAt: string;
+    updatedAt: string;
+    sourcePayload?: { ingest?: { heartbeatAt?: string | null; startedAt?: string | null } | null };
+  }>,
+  staleAfterMs = 5 * 60_000,
+  minQueueAgeMs = 20_000,
+): boolean {
+  const now = Date.now();
+  for (const rec of records) {
+    if (rec.status === "QUEUED") {
+      const ts = Date.parse(rec.updatedAt || rec.createdAt);
+      if (Number.isFinite(ts) && now - ts >= minQueueAgeMs) return true;
+    } else if (rec.status === "PROCESSING_AI") {
+      const hb =
+        rec.sourcePayload?.ingest?.heartbeatAt ??
+        rec.sourcePayload?.ingest?.startedAt ??
+        rec.updatedAt;
+      const ts = Date.parse(hb);
+      if (Number.isFinite(ts) && now - ts >= staleAfterMs) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Throttled passive auto-recovery for serverless environments (e.g. Vercel Hobby without cron).
+ * Only schedules a sweep inside `after()` at most once per `minIntervalMs` (default 60s) when
+ * a read endpoint actually spots an orphaned `QUEUED` or stale `PROCESSING_AI` record.
+ */
+export function maybeScheduleThrottledIngestSweep(params: {
+  requestOrigin?: string | null;
+  scheduleAfter: (fn: () => Promise<void> | void) => void;
+  minIntervalMs?: number;
+}): boolean {
+  const minInterval = params.minIntervalMs ?? 60_000;
+  const lastIso = g.__shiftStudioIngestLastSweepAt;
+  if (lastIso) {
+    const lastMs = Date.parse(lastIso);
+    if (Number.isFinite(lastMs) && Date.now() - lastMs < minInterval) {
+      return false;
+    }
+  }
+  g.__shiftStudioIngestLastSweepAt = new Date().toISOString();
+  params.scheduleAfter(async () => {
+    try {
+      const res = await sweepRecoverableIngestTickets({
+        requestOrigin: params.requestOrigin,
+        minQueueAgeMs: 20_000,
+      });
+      if (res.requeued.length > 0 || res.failedMaxRetries.length > 0) {
+        console.info(
+          `[ShiftStudio Ingest] Auto-sweep recovered=${res.requeued.join(",") || "none"} failedMaxRetries=${res.failedMaxRetries.join(",") || "none"}`,
+        );
+      }
+    } catch (err) {
+      console.warn(
+        "[ShiftStudio Ingest] Auto-sweep error:",
+        err instanceof Error ? err.message : String(err),
+      );
+    }
+  });
+  return true;
 }
 
 /**

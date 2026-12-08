@@ -1,4 +1,9 @@
-import { NextResponse } from "next/server";
+import { after, NextResponse } from "next/server";
+import {
+  extractRequestOriginFromHeaders,
+  hasRecoverableIngestRecord,
+  maybeScheduleThrottledIngestSweep,
+} from "@/lib/ai-queue/dispatcher.server";
 import { initManualJobStep } from "@/lib/ai-queue/steps.server";
 import { listPendingProducts, loadCatalogRefs } from "@/lib/ai-queue/store.server";
 import {
@@ -24,6 +29,12 @@ export async function GET(request: Request) {
     const isSummary = searchParams.get("summary") === "true";
     if (isSummary) {
       const listing = await listPendingProducts(parsed);
+      if (hasRecoverableIngestRecord(listing.items)) {
+        maybeScheduleThrottledIngestSweep({
+          requestOrigin: extractRequestOriginFromHeaders(request),
+          scheduleAfter: (fn) => after(fn),
+        });
+      }
       return NextResponse.json({
         total: listing.total,
         counts: listing.counts,
@@ -43,6 +54,13 @@ export async function GET(request: Request) {
       listPendingProducts(parsed),
       loadCatalogRefs(),
     ]);
+
+    if (hasRecoverableIngestRecord(listing.items)) {
+      maybeScheduleThrottledIngestSweep({
+        requestOrigin: extractRequestOriginFromHeaders(request),
+        scheduleAfter: (fn) => after(fn),
+      });
+    }
 
     return NextResponse.json({
       ...listing,

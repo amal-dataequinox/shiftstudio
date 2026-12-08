@@ -1,5 +1,10 @@
-import { NextResponse } from "next/server";
-import { computeIngestProgress } from "@/lib/ai-queue/dispatcher.server";
+import { after, NextResponse } from "next/server";
+import {
+  computeIngestProgress,
+  extractRequestOriginFromHeaders,
+  hasRecoverableIngestRecord,
+  maybeScheduleThrottledIngestSweep,
+} from "@/lib/ai-queue/dispatcher.server";
 import { getPendingProductByTicketId } from "@/lib/ai-queue/store.server";
 import { getResolvedStudioRuntime } from "@/lib/settings.server";
 import { resolveFetchableMediaRef } from "@/lib/storage/media";
@@ -33,6 +38,14 @@ export async function GET(
         { error: `Ticket "${clean}" not found.` },
         { status: 404 },
       );
+    }
+
+    const staleAfterMs = (runtime.config.ingestStaleTimeoutMinutes || 5) * 60_000;
+    if (hasRecoverableIngestRecord([record], staleAfterMs)) {
+      maybeScheduleThrottledIngestSweep({
+        requestOrigin: extractRequestOriginFromHeaders(request),
+        scheduleAfter: (fn) => after(fn),
+      });
     }
 
     const encoded = encodeURIComponent(record.ticketId);

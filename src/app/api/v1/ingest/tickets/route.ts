@@ -247,6 +247,7 @@ export async function POST(request: Request) {
           price: str("price") ?? baseObj.price,
           quantity: str("quantity") ?? baseObj.quantity,
           sceneStyle: str("sceneStyle") ?? baseObj.sceneStyle,
+          backdropPreset: str("backdropPreset") ?? baseObj.backdropPreset,
           secondShotMode: str("secondShotMode") ?? baseObj.secondShotMode,
           customInstructions: str("customInstructions") ?? baseObj.customInstructions,
           postDeqxInternalNote:
@@ -430,13 +431,17 @@ export async function POST(request: Request) {
         resolvedRefs.push(verified.storedRef);
       }
     } else if (uploadMode === "url_mirrored") {
-      for (let i = 0; i < rawImageUrls.length; i += 1) {
-        const mirrored = await mirrorRemoteImageToStorage({
-          url: rawImageUrls[i],
-          groupId,
-          slotLabel: `raw${i + 1}`,
-          runtime,
-        });
+      const mirroredList = await Promise.all(
+        rawImageUrls.map((url, i) =>
+          mirrorRemoteImageToStorage({
+            url,
+            groupId,
+            slotLabel: `raw${i + 1}`,
+            runtime,
+          }),
+        ),
+      );
+      for (const mirrored of mirroredList) {
         resolvedRefs.push(mirrored.storedRef);
       }
     } else {
@@ -510,11 +515,12 @@ export async function POST(request: Request) {
       );
     }
 
-    // STEP 2 AUTOMATIC ASYNC AI INITIATION (non-blocking — returns 202 Accepted immediately)
+    // STEP 2 AUTOMATIC ASYNC AI INITIATION (confirms fast ~150ms `202` worker handoff before returning)
     let dispatchResult: {
       dispatched: boolean;
       mode: string;
       runNonce: string | null;
+      handoff?: string;
       reason?: string;
     } = {
       dispatched: false,
@@ -542,6 +548,7 @@ export async function POST(request: Request) {
         autoProcess: metadata.autoProcess !== false,
         dispatched: dispatchResult.dispatched,
         dispatchMode: dispatchResult.mode,
+        stepHandoff: dispatchResult.handoff ?? null,
         autoPublish: metadata.autoPublish,
         progress: computeIngestProgress(init.record),
         ...buildTicketResponseUrls(init.record.ticketId),
