@@ -138,7 +138,7 @@ export function AdminShell({ children }: { children: ReactNode }) {
     queryFn: () =>
       apiJson<{
         tokenExpiryWarning: string | null;
-        aiProvider: "gemini" | "mock";
+        aiProvider: "gemini" | "openai" | "mock";
         dbBackend: "supabase" | "local";
       }>("/api/ai-queue/diagnostics"),
     enabled: Boolean(whoamiQ.data?.isStaff),
@@ -642,7 +642,11 @@ export function AdminShell({ children }: { children: ReactNode }) {
                         : "bg-[#6082b6]",
                     )}
                   />
-                  {aiIsLive ? "Gemini Live" : "Mock Mode"}
+                  {diagQ.data?.aiProvider === "openai"
+                    ? "OpenAI Live"
+                    : aiIsLive
+                      ? "Gemini Live"
+                      : "Mock Mode"}
                 </span>
                 <span className="rounded-full bg-[#071124] px-2 py-0.5 font-mono text-[9px] text-[#f1f4f9] ring-1 ring-white/12">
                   Push API

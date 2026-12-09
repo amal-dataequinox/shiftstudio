@@ -1,6 +1,15 @@
 import crypto from "node:crypto";
 import { z } from "zod";
-import { BACKDROP_PRESET_IDS, type BackdropPresetId } from "./ai-queue/types";
+import {
+  AI_PROVIDER_IDS,
+  AI_VISION_PROVIDER_IDS,
+  BACKDROP_PRESET_IDS,
+  OPENAI_IMAGE_QUALITIES,
+  type AiProviderId,
+  type AiVisionProviderId,
+  type BackdropPresetId,
+  type OpenAiImageQuality,
+} from "./ai-queue/types";
 import {
   decryptSecret,
   encryptSecret,
@@ -39,6 +48,7 @@ export type ApiKeyScope = (typeof API_KEY_SCOPES)[number];
 
 export type SecretFieldName =
   | "geminiApiKey"
+  | "openaiApiKey"
   | "deqxUserToken"
   | "deqxApiToken"
   | "s3AccessKeyId"
@@ -62,10 +72,15 @@ export interface StudioConfig {
   autoPostDeqxNote: boolean;
 
   // AI provider & models
-  aiProvider: "gemini" | "mock";
+  aiProvider: AiProviderId;
   geminiImageModel: string;
   geminiImageModelPro: string;
   geminiValidatorModel: string;
+  openaiImageModel: string;
+  openaiImageModelPro: string;
+  openaiImageQuality: OpenAiImageQuality;
+  openaiVisionModel: string;
+  aiVisionProvider: AiVisionProviderId;
   aiSkipValidation: boolean;
   defaultBackdropPreset: BackdropPresetId;
   aiAutoRetryOnFidelityFail: boolean;
@@ -179,14 +194,29 @@ function parseEnvBatchTimes(): [string, string] {
 export function getDefaultStudioConfig(): StudioConfig {
   const rawProvider = process.env.AI_PROVIDER?.trim().toLowerCase();
   const hasGeminiEnv = Boolean(process.env.GEMINI_API_KEY?.trim());
-  const defaultProvider: "gemini" | "mock" =
+  const hasOpenAiEnv = Boolean(process.env.OPENAI_API_KEY?.trim());
+  const defaultProvider: AiProviderId =
     rawProvider === "gemini"
       ? "gemini"
-      : rawProvider === "mock"
-        ? "mock"
-        : hasGeminiEnv
-          ? "gemini"
-          : "mock";
+      : rawProvider === "openai"
+        ? "openai"
+        : rawProvider === "mock"
+          ? "mock"
+          : hasGeminiEnv
+            ? "gemini"
+            : hasOpenAiEnv
+              ? "openai"
+              : "mock";
+
+  const rawOpenAiQuality = process.env.OPENAI_IMAGE_QUALITY?.trim().toLowerCase();
+  const defaultOpenAiQuality: OpenAiImageQuality =
+    rawOpenAiQuality === "medium" ? "medium" : "high";
+
+  const rawVisionProvider = process.env.AI_VISION_PROVIDER?.trim().toLowerCase();
+  const defaultVisionProvider: AiVisionProviderId =
+    rawVisionProvider === "gemini" || rawVisionProvider === "openai"
+      ? rawVisionProvider
+      : "auto";
 
   return {
     appName: process.env.NEXT_PUBLIC_APP_NAME?.trim() || "ShiftStudio",
@@ -208,6 +238,14 @@ export function getDefaultStudioConfig(): StudioConfig {
       process.env.GEMINI_IMAGE_MODEL_PRO?.trim() || "gemini-3-pro-image",
     geminiValidatorModel:
       process.env.GEMINI_VALIDATOR_MODEL?.trim() || "gemini-3.5-flash",
+    openaiImageModel:
+      process.env.OPENAI_IMAGE_MODEL?.trim() || "gpt-image-2.6-flare",
+    openaiImageModelPro:
+      process.env.OPENAI_IMAGE_MODEL_PRO?.trim() || "gpt-image-2.6-sunburst",
+    openaiImageQuality: defaultOpenAiQuality,
+    openaiVisionModel:
+      process.env.OPENAI_VISION_MODEL?.trim() || "gpt-4.1-mini",
+    aiVisionProvider: defaultVisionProvider,
     aiSkipValidation:
       process.env.AI_SKIP_VALIDATION?.trim().toLowerCase() === "true",
     defaultBackdropPreset: (() => {
@@ -301,6 +339,7 @@ export function getDefaultStudioConfig(): StudioConfig {
 
 const ENV_SECRET_MAP: Record<SecretFieldName, string> = {
   geminiApiKey: "GEMINI_API_KEY",
+  openaiApiKey: "OPENAI_API_KEY",
   deqxUserToken: "DEQX_USER_TOKEN",
   deqxApiToken: "DEQX_API_TOKEN",
   s3AccessKeyId: "S3_ACCESS_KEY_ID",
@@ -333,10 +372,15 @@ export const UpdateStudioSettingsSchema = z.object({
       defaultCurrency: z.string().trim().min(3).max(6).optional(),
       autoPostDeqxNote: z.boolean().optional(),
 
-      aiProvider: z.enum(["gemini", "mock"]).optional(),
+      aiProvider: z.enum(AI_PROVIDER_IDS).optional(),
       geminiImageModel: z.string().trim().min(2).max(120).optional(),
       geminiImageModelPro: z.string().trim().min(2).max(120).optional(),
       geminiValidatorModel: z.string().trim().min(2).max(120).optional(),
+      openaiImageModel: z.string().trim().min(2).max(120).optional(),
+      openaiImageModelPro: z.string().trim().min(2).max(120).optional(),
+      openaiImageQuality: z.enum(OPENAI_IMAGE_QUALITIES).optional(),
+      openaiVisionModel: z.string().trim().min(2).max(120).optional(),
+      aiVisionProvider: z.enum(AI_VISION_PROVIDER_IDS).optional(),
       aiSkipValidation: z.boolean().optional(),
       defaultBackdropPreset: z.enum(BACKDROP_PRESET_IDS).optional(),
       aiAutoRetryOnFidelityFail: z.boolean().optional(),

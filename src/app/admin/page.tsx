@@ -52,7 +52,7 @@ import { cn } from "@/lib/utils";
 interface DashboardResponse {
   storeName: string;
   brandName: string;
-  aiProvider: "gemini" | "mock";
+  aiProvider: "gemini" | "openai" | "mock";
   dbBackend: "supabase" | "local";
   mediaBackend: "s3" | "supabase-storage" | "local-disk";
   cdnBaseUrl: string;
@@ -98,6 +98,7 @@ interface DashboardResponse {
   };
   warnings: {
     missingGemini: boolean;
+    missingOpenAi?: boolean;
     missingDeqx: boolean;
     tokenExpiry: string | null;
   };
@@ -480,7 +481,12 @@ export default function AdminDashboardPage() {
                       Studio Score
                     </h2>
                     <p className="text-[11px] leading-relaxed text-muted-foreground dark:text-[#b2c2db] max-w-[230px]">
-                      {data.aiProvider === "gemini" ? "Gemini Live" : "Mock Engine"} active ·{" "}
+                      {data.aiProvider === "openai"
+                        ? "OpenAI Live"
+                        : data.aiProvider === "gemini"
+                          ? "Gemini Live"
+                          : "Mock Engine"}{" "}
+                      active ·{" "}
                       {data.dbBackend === "supabase" ? "Supabase" : "Local JSON"} · {mediaLabel}.
                     </p>
                     <div className="flex flex-wrap items-center gap-2 pt-0.5">
@@ -491,12 +497,20 @@ export default function AdminDashboardPage() {
                         <span
                           className={cn(
                             "h-1.5 w-1.5 rounded-full",
-                            data.warnings.missingGemini
+                            data.warnings.missingGemini || data.warnings.missingOpenAi
                               ? "bg-amber-400"
                               : "bg-[#f4f6fb] shadow-[0_0_8px_rgba(244,246,251,0.9)]",
                           )}
                         />
-                        {data.warnings.missingGemini ? "Add Gemini Key" : "Gemini Connected"}
+                        {data.aiProvider === "openai"
+                          ? data.warnings.missingOpenAi
+                            ? "Add OpenAI Key"
+                            : "OpenAI Connected"
+                          : data.aiProvider === "gemini"
+                            ? data.warnings.missingGemini
+                              ? "Add Gemini Key"
+                              : "Gemini Connected"
+                            : "Mock Engine"}
                       </Link>
                     </div>
                   </div>
@@ -825,7 +839,7 @@ export default function AdminDashboardPage() {
                   <span
                     className={cn(
                       "h-1.5 w-1.5 rounded-full",
-                      data.warnings.missingGemini
+                      data.warnings.missingGemini || data.warnings.missingOpenAi
                         ? "bg-amber-400"
                         : "bg-[#0b1933] dark:bg-[#f4f6fb] dark:shadow-[0_0_8px_rgba(244,246,251,0.85)]",
                     )}
@@ -834,9 +848,13 @@ export default function AdminDashboardPage() {
                   <strong className="font-medium text-foreground">
                     {data.aiProvider === "mock"
                       ? "Mock Ready"
-                      : data.warnings.missingGemini
-                        ? "Key Needed"
-                        : "Gemini Ready"}
+                      : data.aiProvider === "openai"
+                        ? data.warnings.missingOpenAi
+                          ? "Key Needed"
+                          : "OpenAI Ready"
+                        : data.warnings.missingGemini
+                          ? "Key Needed"
+                          : "Gemini Ready"}
                   </strong>
                 </span>
                 <span className="inline-flex items-center gap-1.5">

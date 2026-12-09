@@ -41,6 +41,7 @@ import { Input } from "@/components/ui/input";
 import { Progress } from "@/components/ui/progress";
 import { getBackdropPresetSpec } from "@/lib/ai-queue/backdrop-presets";
 import type {
+  AiProviderId,
   AiQueueDiagnostics,
   BackdropPresetId,
   BatchRunRecord,
@@ -529,6 +530,7 @@ export function AiQueueClient() {
       backdropPreset: BackdropPresetId;
       secondShotMode: SecondShotMode;
       customInstructions: string;
+      providerOverride?: AiProviderId;
     },
   ) => {
     if (!selectedRecord) return;
@@ -544,12 +546,19 @@ export function AiQueueClient() {
             backdropPreset: opts.backdropPreset,
             secondShotMode: opts.secondShotMode,
             customInstructions: opts.customInstructions || undefined,
+            providerOverride: opts.providerOverride,
             forceRegenerate: true,
           },
         },
       );
       if (res.pair.status === "generated") {
-        toast.success(`Shot ${shotIndex + 1} regenerated.`);
+        const engineLabel =
+          res.pair.providerId === "openai"
+            ? " (OpenAI)"
+            : res.pair.providerId === "gemini"
+              ? " (Gemini)"
+              : "";
+        toast.success(`Shot ${shotIndex + 1} regenerated${engineLabel}.`);
       } else {
         toast.error(`Shot ${shotIndex + 1} failed: ${res.pair.errorMessage ?? "error"}`);
       }
@@ -909,7 +918,7 @@ export function AiQueueClient() {
                 <Sparkles className="h-3.5 w-3.5 shrink-0" />
                 <span>
                   <strong>Mock AI Mode</strong> active (zero-cost 600×800 PNG preview). Switch to{" "}
-                  <strong>Gemini Live</strong> with your API key in Settings anytime.
+                  <strong>OpenAI (GPT Image)</strong> or <strong>Gemini Live</strong> in Settings anytime.
                 </span>
               </span>
               <Link
@@ -933,6 +942,22 @@ export function AiQueueClient() {
                 className="font-semibold underline underline-offset-4 shrink-0"
               >
                 Add API Key
+              </Link>
+            </div>
+          )}
+
+          {diag.aiProvider === "openai" && !diag.openaiConfigured && (
+            <div className="bento-banner-amber flex flex-wrap items-center justify-between gap-2 rounded-2xl px-4 py-3 text-xs">
+              <span className="flex items-center gap-2">
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                Missing <code className="font-mono">OPENAI_API_KEY</code> while OpenAI provider is
+                selected.
+              </span>
+              <Link
+                href="/admin/settings?tab=ai"
+                className="font-semibold underline underline-offset-4 shrink-0"
+              >
+                Add OpenAI Key
               </Link>
             </div>
           )}
@@ -1466,6 +1491,7 @@ export function AiQueueClient() {
                     defaultSceneStyle={selectedRecord.sceneStyle}
                     defaultBackdropPreset={selectedRecord.sourcePayload?.backdropPreset}
                     defaultSecondShotMode={selectedRecord.secondShotMode}
+                    activeProvider={diag?.aiProvider}
                   />
                 ))}
               </div>
@@ -1476,7 +1502,7 @@ export function AiQueueClient() {
                   <p className="text-[11px] font-medium text-muted-foreground">
                     Additional Raw Reference Photos{" "}
                     <span className="opacity-75">
-                      (fed into Gemini · excluded from publish by default)
+                      (fed into AI · excluded from publish by default)
                     </span>
                   </p>
                   <div className="flex flex-wrap gap-3">

@@ -316,6 +316,7 @@ function makeRuntime(overrides?: {
     } as ResolvedStudioRuntime["config"],
     secrets: {
       geminiApiKey: null,
+      openaiApiKey: null,
       deqxUserToken: null,
       deqxApiToken: null,
       s3AccessKeyId: null,

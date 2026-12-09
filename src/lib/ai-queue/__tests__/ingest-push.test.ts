@@ -347,6 +347,7 @@ describe("DEQX 3-Step Push API — Atomic Patch, Single-Flight Claim & v2.0 Payl
           config: getDefaultStudioConfig(),
           secrets: {
             geminiApiKey: null,
+            openaiApiKey: null,
             deqxUserToken: null,
             deqxApiToken: null,
             s3AccessKeyId: null,
@@ -360,6 +361,7 @@ describe("DEQX 3-Step Push API — Atomic Patch, Single-Flight Claim & v2.0 Payl
           },
           secretSources: {
             geminiApiKey: "none",
+            openaiApiKey: "none",
             deqxUserToken: "none",
             deqxApiToken: "none",
             s3AccessKeyId: "none",

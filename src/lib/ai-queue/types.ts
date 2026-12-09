@@ -36,6 +36,15 @@ export type ResolvedBackdropPresetId = (typeof RESOLVED_BACKDROP_PRESET_IDS)[num
 export const BACKDROP_PRESET_IDS = ["auto", ...RESOLVED_BACKDROP_PRESET_IDS] as const;
 export type BackdropPresetId = (typeof BACKDROP_PRESET_IDS)[number];
 
+export const AI_PROVIDER_IDS = ["gemini", "openai", "mock"] as const;
+export type AiProviderId = (typeof AI_PROVIDER_IDS)[number];
+
+export const AI_VISION_PROVIDER_IDS = ["auto", "gemini", "openai"] as const;
+export type AiVisionProviderId = (typeof AI_VISION_PROVIDER_IDS)[number];
+
+export const OPENAI_IMAGE_QUALITIES = ["medium", "high"] as const;
+export type OpenAiImageQuality = (typeof OPENAI_IMAGE_QUALITIES)[number];
+
 export type GarmentColorLuminance =
   | "very_light"
   | "light_pastel"
@@ -45,6 +54,11 @@ export type GarmentColorLuminance =
 
 export type GarmentColorTemperature = "warm" | "cool" | "neutral";
 export type GarmentSheerness = "opaque" | "semi_sheer" | "sheer_organza";
+export type GarmentColorSaturation =
+  | "muted_pastel"
+  | "soft_medium"
+  | "rich_vivid"
+  | "deep_dark";
 
 export interface GarmentVisualLock {
   primaryColorName: string;
@@ -54,13 +68,15 @@ export interface GarmentVisualLock {
   borderColorName: string | null;
   colorLuminance: GarmentColorLuminance;
   colorTemperature: GarmentColorTemperature;
+  colorSaturation?: GarmentColorSaturation;
   fabricTypeAndFinish: string;
   sheerness: GarmentSheerness;
   patternAndMotifs: string;
+  motifReliefAndDensity?: string | null;
   structuralDetails: string;
   hasVisibleBlouseOrInner: boolean;
   recommendedBlouseNote: string | null;
-  source: "gemini_vision" | "text_heuristic";
+  source: "gemini_vision" | "openai_vision" | "text_heuristic";
   analyzedAt: string;
 }
 
@@ -133,7 +149,7 @@ export interface ImageComparisonPair {
   aiUrl: string | null;
   storageBackend: "s3" | "supabase-storage" | "local-disk" | null;
   storageKey: string | null;
-  providerId: "gemini" | "mock" | null;
+  providerId: AiProviderId | null;
   modelId: string | null;
   sceneStyleUsed: ResolvedSceneStyle | null;
   backdropPresetUsed?: ResolvedBackdropPresetId | null;
@@ -269,7 +285,7 @@ export interface IngestMeta {
   callbackUrl: string | null;
   autoPublish: AutoPublishMode;
   autoPublishReason: string | null;
-  providerOverride: "gemini" | "mock" | null;
+  providerOverride: AiProviderId | null;
   currentStep: IngestPipelineStep;
   runNonce: string | null;
   queuedAt: string;
@@ -488,11 +504,17 @@ export interface AiQueueDiagnostics {
   mediaBackend: "s3" | "supabase-storage" | "local-disk";
   migrationReady: boolean;
   migrationError: string | null;
-  aiProvider: "gemini" | "mock";
+  aiProvider: AiProviderId;
   geminiConfigured: boolean;
   geminiImageModel: string;
   geminiImageModelPro: string;
   geminiValidatorModel: string;
+  openaiConfigured: boolean;
+  openaiImageModel: string;
+  openaiImageModelPro: string;
+  openaiImageQuality: OpenAiImageQuality;
+  openaiVisionModel: string;
+  aiVisionProvider: AiVisionProviderId;
   deqxConfigured: boolean;
   deqxTokenSource: "user_token" | "api_key" | null;
   deqxWorkspaceId: string;
@@ -562,7 +584,7 @@ export const GenerateShotInputSchema = z.object({
   secondShotMode: z.enum(SECOND_SHOT_MODES).optional(),
   customInstructions: z.string().trim().max(1000).optional(),
   forceRegenerate: z.boolean().optional().default(false),
-  providerOverride: z.enum(["gemini", "mock"]).optional(),
+  providerOverride: z.enum(AI_PROVIDER_IDS).optional(),
 });
 
 export const UpdateTicketInputSchema = z.object({
@@ -600,7 +622,7 @@ export const PublishProductInputSchema = z.object({
 
 export const WebhookProcessInputSchema = CreateManualJobInputSchema.extend({
   sourceType: z.enum(SOURCE_TYPES).optional().default("webhook"),
-  providerOverride: z.enum(["gemini", "mock"]).optional(),
+  providerOverride: z.enum(AI_PROVIDER_IDS).optional(),
   forceRegenerate: z.boolean().optional().default(false),
   async: z.boolean().optional().default(false),
 });
@@ -802,7 +824,7 @@ export const IngestTicketMetadataSchema = z.object({
   callbackUrl: z.string().trim().max(500).nullable().optional(),
   mirrorUrls: z.boolean().optional(),
   forceReimport: z.boolean().optional().default(false),
-  providerOverride: z.enum(["gemini", "mock"]).optional(),
+  providerOverride: z.enum(AI_PROVIDER_IDS).optional(),
   externalMetadata: z
     .record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.null()]))
     .optional(),
@@ -831,7 +853,7 @@ export const IngestStepBodySchema = z.object({
 
 export const IngestRetryBodySchema = z.object({
   forceRegenerate: z.boolean().optional().default(false),
-  providerOverride: z.enum(["gemini", "mock"]).optional(),
+  providerOverride: z.enum(AI_PROVIDER_IDS).optional(),
   autoPublish: z.enum(AUTO_PUBLISH_MODES).optional(),
 });
 

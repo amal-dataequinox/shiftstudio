@@ -6,6 +6,7 @@ import {
   listNewDeqxTickets,
 } from "@/lib/ai-queue/deqx.server";
 import { testGeminiConnection } from "@/lib/ai-queue/gemini.server";
+import { testOpenAiConnection } from "@/lib/ai-queue/openai.server";
 import { testShiftNStyleConnection } from "@/lib/ai-queue/storefront-sync.server";
 import { getResolvedStudioRuntime } from "@/lib/settings.server";
 import { jsonError, requireAdmin } from "@/lib/supabase/auth";
@@ -14,7 +15,7 @@ import { dispatchOutboundWebhook } from "@/lib/webhooks.server";
 export const dynamic = "force-dynamic";
 
 const TestSchema = z.object({
-  target: z.enum(["gemini", "deqx", "s3", "webhook", "shiftnstyle"]),
+  target: z.enum(["gemini", "openai", "deqx", "s3", "webhook", "shiftnstyle"]),
   urlOverride: z.string().trim().max(500).optional(),
 });
 
@@ -34,6 +35,20 @@ export async function POST(request: Request) {
       const res = await testGeminiConnection(
         runtime.secrets.geminiApiKey,
         runtime.config.geminiValidatorModel,
+      );
+      return NextResponse.json(res);
+    }
+
+    if (target === "openai") {
+      if (!runtime.secrets.openaiApiKey) {
+        return NextResponse.json({
+          ok: false,
+          message: "OPENAI_API_KEY is not configured yet. Save a key first.",
+        });
+      }
+      const res = await testOpenAiConnection(
+        runtime.secrets.openaiApiKey,
+        runtime.config.openaiImageModelPro,
       );
       return NextResponse.json(res);
     }

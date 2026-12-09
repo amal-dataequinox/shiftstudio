@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { getResolvedStudioRuntime } from "@/lib/settings.server";
+import { getResolvedStudioRuntime, type ResolvedStudioRuntime } from "@/lib/settings.server";
 import { resolveFetchableMediaRef, saveMediaBytes } from "@/lib/storage/media";
 import { dispatchLifecycleWebhook, dispatchOutboundWebhook } from "@/lib/webhooks.server";
 import { mapBackdropPresetToLegacySceneStyle } from "./backdrop-presets";
@@ -20,6 +20,12 @@ import {
   validateGeneratedCatalogImage,
 } from "./gemini.server";
 import { fetchSafeImageSource, type LoadedImage } from "./image-inspect.server";
+import {
+  analyzeRawGarmentVisualLockOpenAi,
+  generateOpenAiCatalogImage,
+  generateProductDraftOpenAi,
+  validateGeneratedCatalogImageOpenAi,
+} from "./openai.server";
 import { buildCatalogPrompt } from "./prompt-builder";
 import { RetryExhaustedError, withExponentialRetry } from "./retry.server";
 import {
@@ -33,6 +39,7 @@ import {
 } from "./store.server";
 import {
   buildValidationSummary,
+  type AiProviderId,
   type BackdropPresetId,
   type ErrorDetailEntry,
   type GarmentVisualLock,
@@ -53,11 +60,58 @@ import {
   isManagedStorageKey,
 } from "./url-safety.server";
 
+export function resolveVisionProvider(
+  imageProvider: AiProviderId,
+  runtime: Pick<ResolvedStudioRuntime, "config" | "secrets">,
+): "gemini" | "openai" | "mock" {
+  if (imageProvider === "mock") return "mock";
+  const pref = runtime.config.aiVisionProvider ?? "auto";
+  const hasGemini = Boolean(runtime.secrets.geminiApiKey?.trim());
+  const hasOpenAi = Boolean(runtime.secrets.openaiApiKey?.trim());
+
+  if (pref === "gemini") {
+    return hasGemini ? "gemini" : hasOpenAi ? "openai" : "mock";
+  }
+  if (pref === "openai") {
+    return hasOpenAi ? "openai" : hasGemini ? "gemini" : "mock";
+  }
+  // Hybrid Auto: prefer Gemini Flash when available (fast & near-free), else OpenAI Vision
+  if (hasGemini) return "gemini";
+  if (hasOpenAi) return "openai";
+  return "mock";
+}
+
+/**
+ * Guards Shot 2 from anchoring onto a drifted or QA-failed Shot 1 so color oversaturation
+ * or hallucinated motifs never compound across shots.
+ */
+export function shouldUseShot1ConsistencyAnchor(
+  shot1Pair: ImageComparisonPair | null | undefined,
+): boolean {
+  if (!shot1Pair || shot1Pair.status !== "generated" || !shot1Pair.aiUrl) {
+    return false;
+  }
+  const v = shot1Pair.validation;
+  if (!v) return true;
+  if (v.status === "failed") return false;
+  if (v.colorShiftSeverity === "severe") return false;
+  if (v.checks) {
+    if (
+      v.checks.garmentColorMatch === false ||
+      v.checks.patternPreservation === false ||
+      v.checks.fabricTextureMatch === false
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export function buildInitialComparisonPairs(params: {
   rawImageUrls: string[];
   secondShotMode: SecondShotMode;
   modelId: string;
-  providerId: "gemini" | "mock";
+  providerId: AiProviderId;
   resolvedSceneStyle: ResolvedSceneStyle;
   resolvedBackdropPreset?: ResolvedBackdropPresetId;
 }): ImageComparisonPair[] {
@@ -207,8 +261,11 @@ export async function initDeqxTicketStep(params: {
     attributes: parsed.garmentAttributes,
     sceneStyle: params.sceneStyle,
     backdropPreset: requestedPreset,
+    provider: runtime.config.aiProvider,
     flashModel: runtime.config.geminiImageModel,
     proModel: runtime.config.geminiImageModelPro,
+    openaiFlashModel: runtime.config.openaiImageModel,
+    openaiProModel: runtime.config.openaiImageModelPro,
   });
 
   const pairs = buildInitialComparisonPairs({
@@ -405,20 +462,25 @@ export async function initManualJobStep(params: {
   );
   const secondShotMode = params.secondShotMode ?? "midshot_detail";
 
+  const initialProvider: AiProviderId =
+    params.ingestMeta?.providerOverride ?? runtime.config.aiProvider;
   const profile = selectCategoryProfile(params.productCategory, {
     title: params.title,
     attributes: garmentAttributes,
     sceneStyle,
     backdropPreset: requestedPreset,
+    provider: initialProvider,
     flashModel: runtime.config.geminiImageModel,
     proModel: runtime.config.geminiImageModelPro,
+    openaiFlashModel: runtime.config.openaiImageModel,
+    openaiProModel: runtime.config.openaiImageModelPro,
   });
 
   const pairs = buildInitialComparisonPairs({
     rawImageUrls: dedupedUrls,
     secondShotMode,
     modelId: profile.modelId,
-    providerId: params.ingestMeta?.providerOverride ?? runtime.config.aiProvider,
+    providerId: initialProvider,
     resolvedSceneStyle: profile.resolvedSceneStyle,
     resolvedBackdropPreset: profile.resolvedBackdropPreset,
   });
@@ -619,17 +681,18 @@ export async function generateSingleShotStep(params: {
   secondShotModeOverride?: SecondShotMode;
   customInstructionsOverride?: string;
   forceRegenerate?: boolean;
-  providerOverride?: "gemini" | "mock";
+  providerOverride?: AiProviderId;
 }): Promise<{ record: PendingProductRecord; pair: ImageComparisonPair; skipped: boolean }> {
   const runtime = await getResolvedStudioRuntime();
-  const provider = params.providerOverride ?? runtime.config.aiProvider;
+  const provider: AiProviderId = params.providerOverride ?? runtime.config.aiProvider;
+  const visionProvider = resolveVisionProvider(provider, runtime);
   const existing = await getPendingProductByTicketId(params.ticketId);
   if (!existing) throw new Error(`Queue ticket "${params.ticketId}" was not found.`);
   if (existing.rawImageUrls.length === 0) {
     throw new Error(`Queue ticket "${params.ticketId}" has no raw images.`);
   }
 
-  // Fast skip before any remote image fetch or Stage 0 Gemini vision call
+  // Fast skip before any remote image fetch or Stage 0 vision call
   const existingPair = existing.comparisonPairs[params.shotIndex];
   if (existingPair?.status === "generated" && existingPair.aiUrl && !params.forceRegenerate) {
     return { record: existing, pair: existingPair, skipped: true };
@@ -679,8 +742,11 @@ export async function generateSingleShotStep(params: {
     sceneStyle: effectiveSceneStyle,
     backdropPreset: requestedPreset,
     visualLock: existing.sourcePayload.garmentVisualLock ?? null,
+    provider,
     flashModel: runtime.config.geminiImageModel,
     proModel: runtime.config.geminiImageModelPro,
+    openaiFlashModel: runtime.config.openaiImageModel,
+    openaiProModel: runtime.config.openaiImageModelPro,
   });
 
   const pairs: ImageComparisonPair[] =
@@ -711,10 +777,13 @@ export async function generateSingleShotStep(params: {
       : existing.rawImageUrls[0];
   const auxRawUrls = existing.rawImageUrls.filter((u) => u !== primaryRawUrl);
 
-  // Best-effort Shot 1 anchor for Shot 2
-  const shot1Ref = params.shotIndex === 1 ? pairs[0]?.aiUrl : null;
+  // Best-effort Shot 1 anchor for Shot 2 — guarded so QA-failed / color-drifted Shot 1 never pollutes Shot 2
+  const shot1Ref =
+    params.shotIndex === 1 && shouldUseShot1ConsistencyAnchor(pairs[0])
+      ? pairs[0]?.aiUrl ?? null
+      : null;
   let shot1AnchorImage: LoadedImage | null = null;
-  if (shot1Ref && provider === "gemini") {
+  if (shot1Ref && (provider === "gemini" || provider === "openai")) {
     try {
       const fetchRef = resolveFetchableMediaRef(shot1Ref, runtime);
       shot1AnchorImage = await fetchSafeImageSource(fetchRef, AbortSignal.timeout(10000));
@@ -773,25 +842,37 @@ export async function generateSingleShotStep(params: {
 
     // Stage 0: Extract or reuse structured GarmentVisualLock (cached on ticket so Shot 2 adds 0ms)
     const cachedLock = existing.sourcePayload.garmentVisualLock ?? null;
+    const hasVisionLock =
+      cachedLock !== null &&
+      (cachedLock.source === "gemini_vision" || cachedLock.source === "openai_vision");
     const shouldReuseLock =
       cachedLock !== null &&
-      (cachedLock.source === "gemini_vision" ||
-        params.shotIndex === 1 ||
-        provider === "mock");
+      (hasVisionLock || params.shotIndex === 1 || provider === "mock");
 
     const visualLock: GarmentVisualLock = shouldReuseLock
       ? cachedLock
-      : await analyzeRawGarmentVisualLock({
-          provider,
-          apiKey: runtime.secrets.geminiApiKey,
-          analyzerModel: runtime.config.geminiValidatorModel,
-          title: existing.title,
-          productCategory: existing.productCategory,
-          description: existing.sourcePayload.deqxBodyText,
-          attributes: existing.garmentAttributes,
-          rawImages: [primaryImage, ...rawReferenceImages],
-          timeoutMs: 8000,
-        });
+      : visionProvider === "openai"
+        ? await analyzeRawGarmentVisualLockOpenAi({
+            apiKey: runtime.secrets.openaiApiKey,
+            visionModel: runtime.config.openaiVisionModel,
+            title: existing.title,
+            productCategory: existing.productCategory,
+            description: existing.sourcePayload.deqxBodyText,
+            attributes: existing.garmentAttributes,
+            rawImages: [primaryImage, ...rawReferenceImages],
+            timeoutMs: 10000,
+          })
+        : await analyzeRawGarmentVisualLock({
+            provider: visionProvider === "gemini" ? "gemini" : "mock",
+            apiKey: runtime.secrets.geminiApiKey,
+            analyzerModel: runtime.config.geminiValidatorModel,
+            title: existing.title,
+            productCategory: existing.productCategory,
+            description: existing.sourcePayload.deqxBodyText,
+            attributes: existing.garmentAttributes,
+            rawImages: [primaryImage, ...rawReferenceImages],
+            timeoutMs: 8000,
+          });
 
     profile = selectCategoryProfile(existing.productCategory, {
       title: existing.title ?? undefined,
@@ -799,8 +880,11 @@ export async function generateSingleShotStep(params: {
       sceneStyle: effectiveSceneStyle,
       backdropPreset: requestedPreset,
       visualLock,
+      provider,
       flashModel: runtime.config.geminiImageModel,
       proModel: runtime.config.geminiImageModelPro,
+      openaiFlashModel: runtime.config.openaiImageModel,
+      openaiProModel: runtime.config.openaiImageModelPro,
     });
     const sizeProfile = extractSizeProfile(
       existing.garmentAttributes,
@@ -824,49 +908,103 @@ export async function generateSingleShotStep(params: {
     });
     lastBuiltPrompt = builtPrompt;
 
-    const retryResult = await withExponentialRetry(
-      async (signal) =>
-        generateCatalogImage(
+    const runImageGeneration = (
+      prompt: ReturnType<typeof buildCatalogPrompt>,
+      temperature: number,
+      signal: AbortSignal,
+    ) => {
+      if (provider === "openai") {
+        return generateOpenAiCatalogImage(
           {
-            provider,
-            apiKey: runtime.secrets.geminiApiKey,
+            apiKey: runtime.secrets.openaiApiKey,
             ticketId: existing.ticketId,
             modelId: profile.modelId,
             angle,
-            sceneStyle: profile.resolvedSceneStyle,
-            backdropPreset: profile.resolvedBackdropPreset,
-            aspectRatio: profile.aspectRatioHint,
-            positivePrompt: builtPrompt.positivePrompt,
-            systemInstruction: builtPrompt.systemInstruction,
-            temperature: 0.2,
+            quality: runtime.config.openaiImageQuality,
+            editPrompt: prompt.editPrompt,
             primaryImage,
             rawReferenceImages,
-            shot1ConsistencyAnchor: provider === "gemini" ? shot1AnchorImage : null,
+            shot1ConsistencyAnchor: shot1AnchorImage,
           },
           signal,
-        ),
-      { maxRetries: 2, baseDelayMs: 1500, maxDelayMs: 6000, timeoutMs: 42000 },
+        );
+      }
+      return generateCatalogImage(
+        {
+          provider: provider === "gemini" ? "gemini" : "mock",
+          apiKey: runtime.secrets.geminiApiKey,
+          ticketId: existing.ticketId,
+          modelId: profile.modelId,
+          angle,
+          sceneStyle: profile.resolvedSceneStyle,
+          backdropPreset: profile.resolvedBackdropPreset,
+          aspectRatio: profile.aspectRatioHint,
+          positivePrompt: prompt.positivePrompt,
+          systemInstruction: prompt.systemInstruction,
+          temperature,
+          primaryImage,
+          rawReferenceImages,
+          shot1ConsistencyAnchor: provider === "gemini" ? shot1AnchorImage : null,
+        },
+        signal,
+      );
+    };
+
+    const runVisionQa = (
+      generatedBytes: Uint8Array,
+      declaredMimeType: string,
+      timeoutMs?: number,
+    ) => {
+      if (visionProvider === "openai") {
+        return validateGeneratedCatalogImageOpenAi({
+          apiKey: runtime.secrets.openaiApiKey,
+          visionModel: runtime.config.openaiVisionModel,
+          skipValidation: runtime.config.aiSkipValidation,
+          brandName: runtime.config.brandName,
+          rawImage: primaryImage,
+          rawReferenceImages,
+          generatedBytes,
+          declaredMimeType,
+          productCategory: existing.productCategory,
+          garmentAttributes: existing.garmentAttributes,
+          visualLock,
+          angle,
+          sceneStyle: profile.resolvedSceneStyle,
+          backdropPreset: profile.resolvedBackdropPreset,
+          timeoutMs,
+        });
+      }
+      return validateGeneratedCatalogImage({
+        provider: visionProvider === "gemini" ? "gemini" : "mock",
+        apiKey: runtime.secrets.geminiApiKey,
+        validatorModel: runtime.config.geminiValidatorModel,
+        skipValidation: runtime.config.aiSkipValidation,
+        brandName: runtime.config.brandName,
+        rawImage: primaryImage,
+        rawReferenceImages,
+        generatedBytes,
+        declaredMimeType,
+        productCategory: existing.productCategory,
+        garmentAttributes: existing.garmentAttributes,
+        visualLock,
+        angle,
+        sceneStyle: profile.resolvedSceneStyle,
+        backdropPreset: profile.resolvedBackdropPreset,
+        timeoutMs,
+      });
+    };
+
+    const retryResult = await withExponentialRetry(
+      async (signal) => runImageGeneration(builtPrompt, 0.2, signal),
+      { maxRetries: 2, baseDelayMs: 1500, maxDelayMs: 6000, timeoutMs: 45000 },
     );
 
     let winningGenerated = retryResult.value;
     let winningPrompt = builtPrompt;
-    let winningValidation = await validateGeneratedCatalogImage({
-      provider,
-      apiKey: runtime.secrets.geminiApiKey,
-      validatorModel: runtime.config.geminiValidatorModel,
-      skipValidation: runtime.config.aiSkipValidation,
-      brandName: runtime.config.brandName,
-      rawImage: primaryImage,
-      rawReferenceImages,
-      generatedBytes: winningGenerated.bytes,
-      declaredMimeType: winningGenerated.mimeType,
-      productCategory: existing.productCategory,
-      garmentAttributes: existing.garmentAttributes,
-      visualLock,
-      angle,
-      sceneStyle: profile.resolvedSceneStyle,
-      backdropPreset: profile.resolvedBackdropPreset,
-    });
+    let winningValidation = await runVisionQa(
+      winningGenerated.bytes,
+      winningGenerated.mimeType,
+    );
 
     let totalAttempts = retryResult.attempts;
     let fidelityRetryApplied = false;
@@ -874,7 +1012,7 @@ export async function generateSingleShotStep(params: {
     // Automatic 1× fidelity self-correction retry (time-bounded to stay inside Vercel 60s limit)
     const elapsedBeforeRetry = Date.now() - stepStartedAt;
     if (
-      provider === "gemini" &&
+      provider !== "mock" &&
       runtime.config.aiAutoRetryOnFidelityFail &&
       !runtime.config.aiSkipValidation &&
       needsFidelityRetry(winningValidation) &&
@@ -902,47 +1040,20 @@ export async function generateSingleShotStep(params: {
           12_000,
           Math.min(26_000, 52_000 - (Date.now() - stepStartedAt)),
         );
-        const retryGenerated = await generateCatalogImage(
-          {
-            provider,
-            apiKey: runtime.secrets.geminiApiKey,
-            ticketId: existing.ticketId,
-            modelId: profile.modelId,
-            angle,
-            sceneStyle: profile.resolvedSceneStyle,
-            backdropPreset: profile.resolvedBackdropPreset,
-            aspectRatio: profile.aspectRatioHint,
-            positivePrompt: correctivePrompt.positivePrompt,
-            systemInstruction: correctivePrompt.systemInstruction,
-            temperature: 0.12,
-            primaryImage,
-            rawReferenceImages,
-            shot1ConsistencyAnchor: shot1AnchorImage,
-          },
+        const retryGenerated = await runImageGeneration(
+          correctivePrompt,
+          0.12,
           AbortSignal.timeout(retryBudgetMs),
         );
 
         totalAttempts += 1;
         fidelityRetryApplied = true;
 
-        const retryValidation = await validateGeneratedCatalogImage({
-          provider,
-          apiKey: runtime.secrets.geminiApiKey,
-          validatorModel: runtime.config.geminiValidatorModel,
-          skipValidation: runtime.config.aiSkipValidation,
-          brandName: runtime.config.brandName,
-          rawImage: primaryImage,
-          rawReferenceImages,
-          generatedBytes: retryGenerated.bytes,
-          declaredMimeType: retryGenerated.mimeType,
-          productCategory: existing.productCategory,
-          garmentAttributes: existing.garmentAttributes,
-          visualLock,
-          angle,
-          sceneStyle: profile.resolvedSceneStyle,
-          backdropPreset: profile.resolvedBackdropPreset,
-          timeoutMs: 12_000,
-        });
+        const retryValidation = await runVisionQa(
+          retryGenerated.bytes,
+          retryGenerated.mimeType,
+          12_000,
+        );
 
         if (isBetterFidelityCandidate(retryValidation, winningValidation)) {
           const prevScore = winningValidation.score ?? "—";
@@ -1000,7 +1111,8 @@ export async function generateSingleShotStep(params: {
       backdropReason: profile.backdropReason,
       fidelityRetryApplied,
       usedShot1Anchor: Boolean(shot1AnchorImage),
-      promptUsed: winningPrompt.positivePrompt,
+      promptUsed:
+        provider === "openai" ? winningPrompt.editPrompt : winningPrompt.positivePrompt,
       negativePromptUsed: winningPrompt.negativePrompt,
       referenceUrlsUsed: rawReferenceImages.map((r) => r.sourceUrl),
       modelNotes: winningGenerated.modelNotes,
@@ -1051,7 +1163,9 @@ export async function generateSingleShotStep(params: {
         !fresh.sourcePayload.resolvedBackdropPreset ||
         Boolean(explicitPreset);
       const nextLock =
-        visualLock.source === "gemini_vision" || !fresh.sourcePayload.garmentVisualLock
+        visualLock.source === "gemini_vision" ||
+        visualLock.source === "openai_vision" ||
+        !fresh.sourcePayload.garmentVisualLock
           ? visualLock
           : fresh.sourcePayload.garmentVisualLock;
 
@@ -1111,7 +1225,10 @@ export async function generateSingleShotStep(params: {
       backdropReason: profile.backdropReason,
       fidelityRetryApplied: false,
       usedShot1Anchor: Boolean(shot1AnchorImage),
-      promptUsed: lastBuiltPrompt?.positivePrompt ?? currentPair.promptUsed,
+      promptUsed:
+        (provider === "openai"
+          ? lastBuiltPrompt?.editPrompt
+          : lastBuiltPrompt?.positivePrompt) ?? currentPair.promptUsed,
       negativePromptUsed: lastBuiltPrompt?.negativePrompt ?? currentPair.negativePromptUsed,
       status: "failed",
       attempts,
@@ -1162,16 +1279,20 @@ export async function generateSingleShotStep(params: {
  */
 export async function generateProductDraftStep(params: {
   ticketId: string;
-  providerOverride?: "gemini" | "mock";
+  providerOverride?: AiProviderId;
 }): Promise<PendingProductRecord> {
   const runtime = await getResolvedStudioRuntime();
-  const provider = params.providerOverride ?? runtime.config.aiProvider;
+  const imageProvider: AiProviderId = params.providerOverride ?? runtime.config.aiProvider;
+  const visionProvider = resolveVisionProvider(imageProvider, runtime);
   const existing = await getPendingProductByTicketId(params.ticketId);
   if (!existing) throw new Error(`Queue ticket "${params.ticketId}" was not found.`);
 
   const { categories, collections } = await loadCatalogRefs();
   let rawImages: LoadedImage[] = [];
-  if (provider === "gemini" && runtime.secrets.geminiApiKey) {
+  if (
+    (visionProvider === "gemini" && runtime.secrets.geminiApiKey) ||
+    (visionProvider === "openai" && runtime.secrets.openaiApiKey)
+  ) {
     const rawSettled = await Promise.allSettled(
       existing.rawImageUrls
         .slice(0, 4)
@@ -1196,8 +1317,11 @@ export async function generateProductDraftStep(params: {
       existing.sourcePayload.backdropPreset ??
       runtime.config.defaultBackdropPreset,
     visualLock: existing.sourcePayload.garmentVisualLock ?? null,
+    provider: imageProvider,
     flashModel: runtime.config.geminiImageModel,
     proModel: runtime.config.geminiImageModelPro,
+    openaiFlashModel: runtime.config.openaiImageModel,
+    openaiProModel: runtime.config.openaiImageModelPro,
   });
   const sizeProfile = extractSizeProfile(
     existing.garmentAttributes,
@@ -1205,26 +1329,47 @@ export async function generateProductDraftStep(params: {
     profile.garmentClass,
   );
 
-  const draft = await generateProductDraft({
-    provider,
-    apiKey: runtime.secrets.geminiApiKey,
-    validatorModel: runtime.config.geminiValidatorModel,
-    brandName: runtime.config.brandName,
-    skuPrefix: runtime.config.skuPrefix,
-    currency: runtime.config.defaultCurrency,
-    ticketId: existing.ticketId,
-    title: existing.title || existing.ticketId,
-    productCategory: existing.productCategory,
-    bodyText: existing.sourcePayload.deqxBodyText || "",
-    garmentAttributes: existing.garmentAttributes,
-    parsedPrice: existing.sourcePayload.parsedPrice,
-    parsedQuantity: existing.sourcePayload.parsedQuantity,
-    rawImages,
-    profile,
-    sizeProfile,
-    categories,
-    collections,
-  });
+  const draft =
+    visionProvider === "openai"
+      ? await generateProductDraftOpenAi({
+          apiKey: runtime.secrets.openaiApiKey,
+          visionModel: runtime.config.openaiVisionModel,
+          brandName: runtime.config.brandName,
+          skuPrefix: runtime.config.skuPrefix,
+          currency: runtime.config.defaultCurrency,
+          ticketId: existing.ticketId,
+          title: existing.title || existing.ticketId,
+          productCategory: existing.productCategory,
+          bodyText: existing.sourcePayload.deqxBodyText || "",
+          garmentAttributes: existing.garmentAttributes,
+          parsedPrice: existing.sourcePayload.parsedPrice,
+          parsedQuantity: existing.sourcePayload.parsedQuantity,
+          rawImages,
+          profile,
+          sizeProfile,
+          categories,
+          collections,
+        })
+      : await generateProductDraft({
+          provider: visionProvider === "gemini" ? "gemini" : "mock",
+          apiKey: runtime.secrets.geminiApiKey,
+          validatorModel: runtime.config.geminiValidatorModel,
+          brandName: runtime.config.brandName,
+          skuPrefix: runtime.config.skuPrefix,
+          currency: runtime.config.defaultCurrency,
+          ticketId: existing.ticketId,
+          title: existing.title || existing.ticketId,
+          productCategory: existing.productCategory,
+          bodyText: existing.sourcePayload.deqxBodyText || "",
+          garmentAttributes: existing.garmentAttributes,
+          parsedPrice: existing.sourcePayload.parsedPrice,
+          parsedQuantity: existing.sourcePayload.parsedQuantity,
+          rawImages,
+          profile,
+          sizeProfile,
+          categories,
+          collections,
+        });
 
   const uniqueSlug = await ensureUniqueProductSlug(
     draft.slug,
@@ -1332,7 +1477,7 @@ export async function runFullTicketPipeline(params: {
   secondShotMode?: SecondShotMode;
   customInstructions?: string;
   forceRegenerate?: boolean;
-  providerOverride?: "gemini" | "mock";
+  providerOverride?: AiProviderId;
 }): Promise<PendingProductRecord> {
   await Promise.allSettled([
     generateSingleShotStep({

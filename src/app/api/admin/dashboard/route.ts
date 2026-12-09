@@ -108,6 +108,8 @@ export async function GET(request: Request) {
       warnings: {
         missingGemini:
           runtime.config.aiProvider === "gemini" && !runtime.secrets.geminiApiKey,
+        missingOpenAi:
+          runtime.config.aiProvider === "openai" && !runtime.secrets.openaiApiKey,
         missingDeqx: !deqxCfg,
         tokenExpiry: inspectDeqxTokenExpiryWarning(deqxCfg),
       },

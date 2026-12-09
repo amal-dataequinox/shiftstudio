@@ -3,6 +3,7 @@ import {
   resolveBackdropPreset,
 } from "./backdrop-presets";
 import type {
+  AiProviderId,
   BackdropPresetId,
   GarmentVisualLock,
   ResolvedBackdropPresetId,
@@ -56,6 +57,8 @@ export interface SizeProfile {
 
 export const DEFAULT_FLASH_IMAGE_MODEL = "gemini-nano-banana-2.1";
 export const DEFAULT_PRO_IMAGE_MODEL = "gemini-3-pro-image";
+export const DEFAULT_OPENAI_FLASH_IMAGE_MODEL = "gpt-image-2.6-flare";
+export const DEFAULT_OPENAI_PRO_IMAGE_MODEL = "gpt-image-2.6-sunburst";
 
 function readEnv(key: string): string | undefined {
   if (typeof process === "undefined" || !process.env) return undefined;
@@ -135,15 +138,29 @@ export function selectCategoryProfile(
     sceneStyle?: SceneStyle;
     backdropPreset?: BackdropPresetId;
     visualLock?: GarmentVisualLock | null;
+    provider?: AiProviderId;
     modelOverride?: string;
     flashModel?: string;
     proModel?: string;
+    openaiFlashModel?: string;
+    openaiProModel?: string;
   },
 ): CategoryProfile {
-  const flashModel =
-    options?.flashModel || readEnv("GEMINI_IMAGE_MODEL") || DEFAULT_FLASH_IMAGE_MODEL;
-  const proModel =
-    options?.proModel || readEnv("GEMINI_IMAGE_MODEL_PRO") || DEFAULT_PRO_IMAGE_MODEL;
+  const isOpenAi = options?.provider === "openai";
+  const flashModel = isOpenAi
+    ? options?.openaiFlashModel ||
+      readEnv("OPENAI_IMAGE_MODEL") ||
+      DEFAULT_OPENAI_FLASH_IMAGE_MODEL
+    : options?.flashModel || readEnv("GEMINI_IMAGE_MODEL") || DEFAULT_FLASH_IMAGE_MODEL;
+  const proModel = isOpenAi
+    ? options?.openaiProModel ||
+      readEnv("OPENAI_IMAGE_MODEL_PRO") ||
+      DEFAULT_OPENAI_PRO_IMAGE_MODEL
+    : options?.proModel || readEnv("GEMINI_IMAGE_MODEL_PRO") || DEFAULT_PRO_IMAGE_MODEL;
+
+  const pickModel = (envOverrideKey: string, tierModel: string) =>
+    options?.modelOverride || (isOpenAi ? tierModel : readEnv(envOverrideKey) || tierModel);
+
   const sceneStyle = options?.sceneStyle ?? "auto";
   const backdropPreset = options?.backdropPreset;
   const categoryText = productCategory.trim();
@@ -159,17 +176,17 @@ export function selectCategoryProfile(
     garmentClass: "suit" as const,
     defaultCategorySlug: "formal-suits",
     defaultSceneStyle: "neutral_studio" as const,
-    modelId: options?.modelOverride || readEnv("AI_MODEL_MENS_SUIT") || proModel,
+    modelId: pickModel("AI_MODEL_MENS_SUIT", proModel),
     modelDescription:
       "Adult South Asian male fashion model (late 20s to early 30s), poised confident expression, well-groomed hair and neat subtle beard, natural unretouched skin tone, zero visible tattoos",
     stylingNotes:
-      "If only the suit/jacket/sherwani is supplied without footwear, pair discreetly with understated classic dark leather formal shoes (or plain ivory/gold mojaris for sherwanis) and a crisp plain white or neutral inner shirt only when required by an open neckline. Never add unsolicited pocket squares, brooches, beaded necklaces, watches, sunglasses, or ties unless explicitly visible in the raw garment photos",
+      "If only the suit/jacket/sherwani is supplied without footwear, pair discreetly with understated classic dark leather formal shoes (or plain neutral mojaris for sherwanis) and a crisp plain white or neutral inner shirt only when required by an open neckline. Never add unsolicited pocket squares, brooches, beaded necklaces, watches, sunglasses, or ties unless explicitly visible in the raw garment photos",
     garmentPreservationChecklist: [
-      "Exact lapel or bandhgala collar geometry (notch, peak, shawl, or mandarin) and width",
-      "Exact button count, button spacing, button stance, and button color/metallic finish",
-      "Exact jacquard/check/stripe/herringbone weave pattern, embroidery placement, and alignment across chest, sleeves, waistcoat, and trousers",
-      "Exact number of pieces (two-piece vs three-piece with waistcoat) and pocket style",
-      "True fabric hue and sheen under calibrated 5500K neutral lighting (keep navy clearly navy, black rich with visible weave texture)",
+      "Exact lapel or collar geometry and width matching the raw photo(s)",
+      "Exact button count, spacing, stance, and finish visible in the raw photo(s)",
+      "Exact weave pattern, motif placement, and alignment across chest, sleeves, waistcoat, and trousers",
+      "Exact number of pieces (two-piece vs three-piece) and pocket style",
+      "True fabric hue, saturation, and sheen under neutral 5500K lighting",
     ],
     aspectRatioHint: "3:4" as const,
     matchedKeywords: matched,
@@ -182,16 +199,16 @@ export function selectCategoryProfile(
     garmentClass: "ethnic_set" as const,
     defaultCategorySlug: "dhoti-mundu",
     defaultSceneStyle: "kerala_heritage" as const,
-    modelId: options?.modelOverride || readEnv("AI_MODEL_MENS_DHOTI") || flashModel,
+    modelId: pickModel("AI_MODEL_MENS_DHOTI", flashModel),
     modelDescription:
       "Adult South Asian male fashion model (late 20s to early 30s), poised traditional Kerala editorial stance, clean grooming, warm serene expression, zero visible tattoos",
     stylingNotes:
-      "Drape the dhoti/mundu neatly full-length around the waist (classic South Indian wrap) so the kara border stripe and any printed artwork remain flat, crisp, and completely visible along the lower hem and vertical edge. If a matching shirt is included in raw photos, dress the model in that exact shirt; otherwise pair with a minimal plain solid unembellished ivory or white cotton shirt and simple traditional leather sandals. Keep hands empty (no foreground props)",
+      "Drape the dhoti/mundu neatly full-length around the waist (classic South Indian wrap) so the border stripe and any printed artwork remain flat, crisp, and completely visible along the lower hem and vertical edge. If a matching shirt is included in raw photos, dress the model in that exact shirt; otherwise pair with a minimal plain solid unembellished ivory or white cotton shirt and simple traditional leather sandals. Keep hands empty (no foreground props)",
     garmentPreservationChecklist: [
-      "Exact kara border stripe color, width, and metallic kasavu/contrast trim",
-      "Exact printed motif placement, spacing, scale, and colors along border and body",
-      "Exact off-white/unbleached cream/colored cotton body hue and matte handloom slub weave",
-      "When paired with a shirt in raw photos, exact check/stripe pattern, collar, buttons, and sleeve length",
+      "Exact border stripe color, width, and trim finish visible in the raw photo(s)",
+      "Exact printed or woven motif placement, spacing, scale, and colors along border and body",
+      "Exact body dye hue, saturation, and matte handloom cotton weave visible in the raw photo(s)",
+      "When paired with a shirt in raw photos, exact pattern, collar, buttons, and sleeve length",
     ],
     aspectRatioHint: "3:4" as const,
     matchedKeywords: matched,
@@ -204,16 +221,16 @@ export function selectCategoryProfile(
     garmentClass: "saree" as const,
     defaultCategorySlug: slug,
     defaultSceneStyle: "kerala_heritage" as const,
-    modelId: options?.modelOverride || readEnv("AI_MODEL_SAREE") || proModel,
+    modelId: pickModel("AI_MODEL_SAREE", proModel),
     modelDescription:
       "Adult South Asian female editorial fashion model (mid-20s to early 30s), graceful relaxed posture, warm serene smile, hair neatly styled in a soft low bun or swept cleanly back so neckline, blouse, and pallu border remain fully unobstructed, natural skin texture, zero visible tattoos",
     stylingNotes:
-      "Classic Nivi saree drape with crisp, evenly stacked waist pleats and an open or neatly pleated shoulder pallu highlighting the full border and pallu motifs. BLOUSE RULE: If a matching blouse piece or stitched blouse is visible in the raw photo(s), reproduce that exact blouse fabric, color, sleeve length, and neckline. If raw photos only show a folded saree with NO visible stitched blouse, pair strictly with a tasteful, modest, plain unembellished classic short-sleeve or elbow-sleeve round/boat-neck blouse in solid fabric color-matched to the saree's border or body tone (never invent heavy designer lace, spaghetti straps, or heavily embroidered blouses that mislead shoppers). Keep jewelry delicate and minimal (small classic jhumkas/studs, slim bangles) and hands completely empty (zero bouquets, handbags, or props blocking the saree)",
+      "Classic Nivi saree drape with crisp, evenly stacked waist pleats and an open or neatly pleated shoulder pallu highlighting the exact border and pallu motifs shown in the raw photo(s). STRICT BLOUSE RULE: If a matching blouse piece or stitched blouse is visible in the raw photo(s), reproduce that exact blouse fabric, color, sleeve length, and neckline. If raw photos only show a folded saree with NO visible stitched blouse, pair strictly with a 100% PLAIN, SOLID, UNPATTERNED, UNEMBELLISHED matte classic short-sleeve or elbow-sleeve round/boat-neck blouse in a quiet solid tone matched to the saree's body or border — ZERO floral print, ZERO motifs, ZERO appliqué, ZERO brocade, ZERO lace, and ZERO embroidery on the blouse. Keep jewelry delicate and minimal (small studs, slim bangles) and hands completely empty",
     garmentPreservationChecklist: [
-      "Exact body dye color, undertone, dual-tone silk sheen, and contrast border hue (zero hue drift or yellow/green/red cast)",
-      "Exact zari/kasavu border width, stripe count, tissue check scale, scalloped/temple/korvai edge, and woven or applique motif density",
-      "Exact pallu design, stripes, peacock/floral/geometric motifs, tassels (kuchus), and butta spacing across the body",
-      "Authentic fabric weight, drape stiffness, and opacity/sheerness (translucent sheer organza/net cotta vs crisp cotton handloom vs glossy Kanjivaram silk vs textured semi-tussar)",
+      "Exact body dye color, undertone, saturation level (keep muted pastels softly muted — NEVER boost into bright/neon hues), and contrast border hue from the raw photo(s)",
+      "Exact border width, edge finish, stripe count, and motif density strictly as shown in the raw photo(s) — NEVER invent extra borders, heavy trim, or denser repeat patterns",
+      "Exact motif shapes, flat vs raised surface relief, spacing, and pallu layout visible in the raw photo(s) — NEVER convert flat prints/appliqués into 3D lace or add unshown motifs",
+      "Authentic fabric weight, drape stiffness, surface matte/luster finish, and opacity/sheerness strictly matching the raw photo pixels",
     ],
     aspectRatioHint: "3:4" as const,
     matchedKeywords: matched,
@@ -226,16 +243,16 @@ export function selectCategoryProfile(
     garmentClass: "ethnic_set" as const,
     defaultCategorySlug: slug,
     defaultSceneStyle: "kerala_heritage" as const,
-    modelId: options?.modelOverride || readEnv("AI_MODEL_WOMENS_ETHNIC") || flashModel,
+    modelId: pickModel("AI_MODEL_WOMENS_ETHNIC", flashModel),
     modelDescription:
-      "Adult South Asian female fashion model (mid-20s to early 30s), poised graceful stance, soft natural makeup, hair swept cleanly back so yoke embroidery and neckline remain completely unobstructed, zero visible tattoos",
+      "Adult South Asian female fashion model (mid-20s to early 30s), poised graceful stance, soft natural makeup, hair swept cleanly back so yoke and neckline remain completely unobstructed, zero visible tattoos",
     stylingNotes:
-      "If stitched garment photos are provided, keep the EXACT neckline shape, sleeve length, slit height, hemline, bottom silhouette (straight pant, churidar, palazzo, flared sharara, pleated lehenga/dhawani skirt), and dupatta drape. If unstitched salwar fabric pieces are provided, render them neatly tailored in a classic straight-cut elbow/three-quarter-sleeve kurta + matching bottom + gracefully draped dupatta faithfully using the exact fabric pieces shown without adding extra embroidery. Pair with simple understated neutral sandals/juttis, minimal delicate earrings, and empty hands (zero handbags, sunglasses, or props covering fabric)",
+      "If stitched garment photos are provided, keep the EXACT neckline shape, sleeve length, slit height, hemline, bottom silhouette, and dupatta drape shown in the raw photo(s). If unstitched salwar fabric pieces are provided, render them neatly tailored in a classic straight-cut elbow/three-quarter-sleeve kurta + matching bottom + gracefully draped dupatta faithfully using the exact fabric pieces shown without adding extra surface work. Pair with simple understated neutral sandals/juttis, minimal delicate earrings, and empty hands",
     garmentPreservationChecklist: [
-      "Exact neckline cut, collar band, placket buttons/tassels, and yoke embroidery placement and density",
+      "Exact neckline cut, collar band, placket closures, and yoke surface work placement and density strictly matching the raw photo(s)",
       "Exact sleeve length (never turn sleeved garments sleeveless), cuff trim, side slits, flare volume, and hemline border",
-      "Exact print scale, motif repeat spacing, zari/mirror/sequin/thread work, and contrast borders across top, bottom, and dupatta",
-      "True fabric finish and luster (matte cotton / linen / rayon / semi-sheer chanderi / flowing georgette / rich Banarasi silk)",
+      "Exact print/motif scale, spacing, relief, and contrast borders across top, bottom, and dupatta — never invent unshown embellishments",
+      "True dye hue, saturation level, and fabric finish/opacity matching the raw photo pixels",
     ],
     aspectRatioHint: "3:4" as const,
     matchedKeywords: matched,
@@ -248,7 +265,7 @@ export function selectCategoryProfile(
     garmentClass: "upper_body" as const,
     defaultCategorySlug: "mens-kurta",
     defaultSceneStyle: (isKurta ? "kerala_heritage" : "neutral_studio") as ResolvedSceneStyle,
-    modelId: options?.modelOverride || readEnv("AI_MODEL_MENS_CASUAL") || flashModel,
+    modelId: pickModel("AI_MODEL_MENS_CASUAL", flashModel),
     modelDescription:
       "Adult South Asian male fashion model (late 20s to early 30s), relaxed upright posture, clean grooming, warm natural expression, zero visible tattoos",
     stylingNotes: isKurta
@@ -256,9 +273,9 @@ export function selectCategoryProfile(
       : "If only an upper garment/shirt is supplied, pair with understated solid neutral tailored trousers/chinos and clean leather shoes; keep exact sleeve length (half vs full), collar, and buttons; omit watches, sunglasses, and accessories",
     garmentPreservationChecklist: [
       "Exact collar / mandarin band shape and placket button count & spacing",
-      "Exact fabric pattern spacing, jacquard/print scale, embroidery, and weave texture",
+      "Exact fabric pattern spacing, print/weave scale, surface details, and weave texture",
       "Exact pocket placement, sleeve length, cuff detail, and hem shape",
-      "Accurate true-to-life dye color hue and matte/subtle sheen fabric texture",
+      "Accurate true-to-life dye color hue, saturation, and matte/subtle sheen fabric texture",
     ],
     aspectRatioHint: "3:4" as const,
     matchedKeywords: matched,
@@ -271,16 +288,16 @@ export function selectCategoryProfile(
     garmentClass: "dresses" as const,
     defaultCategorySlug: null,
     defaultSceneStyle: "neutral_studio" as const,
-    modelId: options?.modelOverride || readEnv("AI_MODEL_WOMENS_WESTERN") || flashModel,
+    modelId: pickModel("AI_MODEL_WOMENS_WESTERN", flashModel),
     modelDescription:
       "Adult South Asian female fashion model (mid-20s to early 30s), modern relaxed editorial stance, warm natural expression, hair neatly styled away from collar and shoulders, zero visible tattoos",
     stylingNotes:
-      "Minimal understated neutral footwear and ZERO extraneous props (no handbags, purses, sunglasses, luggage, watches, or bouquets); preserve exact garment silhouette, neckline, sleeve length, seams, lace, and print completely unobstructed",
+      "Minimal understated neutral footwear and ZERO extraneous props (no handbags, purses, sunglasses, luggage, watches, or bouquets); preserve exact garment silhouette, neckline, sleeve length, seams, surface details, and print completely unobstructed",
     garmentPreservationChecklist: [
-      "Exact silhouette, waist definition, pleating, lace appliqué, gathers, and hem length",
-      "Exact print, geometric/floral medallion spacing, stripe/check alignment, and dye saturation",
-      "Exact collar/neckline, sleeve length & transparency, buttons, zippers, darts, and sleeve volume",
-      "Authentic fabric texture (modal silk, lace, satin, cotton, linen, georgette, tulle)",
+      "Exact silhouette, waist definition, pleating, gathers, trims, and hem length visible in the raw photo(s)",
+      "Exact print/motif scale, spacing, stripe/check alignment, and dye saturation",
+      "Exact collar/neckline, sleeve length & transparency, closures, darts, and sleeve volume",
+      "Authentic fabric texture, finish, and opacity matching the raw photo pixels",
     ],
     aspectRatioHint: "3:4" as const,
     matchedKeywords: matched,
@@ -367,7 +384,7 @@ export function selectCategoryProfile(
       garmentClass: "apparel",
       defaultCategorySlug: null,
       defaultSceneStyle: "neutral_studio",
-      modelId: options?.modelOverride || readEnv("AI_MODEL_DEFAULT") || flashModel,
+      modelId: pickModel("AI_MODEL_DEFAULT", flashModel),
       modelDescription:
         "Adult South Asian fashion model matched naturally to the garment's cut and silhouette, upright posture, neutral natural expression, zero visible tattoos",
       stylingNotes:

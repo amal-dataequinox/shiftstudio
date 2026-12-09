@@ -1,6 +1,7 @@
 import type {
   BackdropPresetId,
   GarmentColorLuminance,
+  GarmentColorSaturation,
   GarmentColorTemperature,
   GarmentSheerness,
   GarmentVisualLock,
@@ -41,26 +42,27 @@ export interface BackdropPresetSpec {
 }
 
 const SUBJECT_KEY_LIGHT_ISOLATION =
-  "Decouple background ambiance from the garment: illuminate the model and dress directly with calibrated neutral 5400K–5600K diffused front/side softbox-equivalent daylight (CRI 95+). Keep ZERO colored ambient spill, ZERO yellow/amber lamp tint, ZERO red bounce light, ZERO green foliage color cast, and ZERO film/Instagram color-grading LUT on the garment fabric so whites stay crisp true white/ivory, gold zari stays exact gold, and every dye hue matches the raw product photo 1:1.";
+  "Decouple background ambiance from the garment: illuminate the model and garment directly with calibrated neutral 5400K–5600K diffused front/side softbox-equivalent daylight (CRI 95+). Keep ZERO colored ambient spill, ZERO yellow/amber lamp tint, ZERO red bounce light, ZERO green foliage cast, and ZERO color-grading LUT or contrast/saturation boost on the fabric. Preserve exact raw dye brightness and chroma — keep soft muted/pastel colors genuinely soft and low-chroma (NEVER push pale blush pink into bright bubblegum/coral pink or pale mint/aqua into vivid neon cyan).";
 
 export const BACKDROP_PRESETS: Record<ResolvedBackdropPresetId, BackdropPresetSpec> = {
   antique_teak_door: {
     id: "antique_teak_door",
     label: "Antique Carved Teakwood",
     shortLabel: "Antique Teak",
-    tagline: "Dark carved heritage wood door — ideal for white, ivory, pastel & sheer organza",
+    tagline: "Dark carved heritage wood door — ideal for white, ivory, pastel & sheer fabrics",
     swatches: ["#3A2416", "#1C140F"],
     backdropTone: "dark",
     legacySceneStyle: "kerala_heritage",
     backdropDescription:
-      "Deep aged antique South Indian carved dark teakwood and walnut heritage door panels (#241A13 to #4E2F1A) with matte black wrought-iron studs and ring hardware (#1A1A1A), subtle vintage carved wooden framing pushed softly out of focus behind the model, and a dark muted grey slate stone floor or subtly patterned dark charcoal-slate antique rug (#2B3036) below. Completely uncluttered so delicate sheer organza borders, white pearl embroidery, and scalloped edges stand out with razor-sharp contrast.",
-    lightingDescription: `Soft directional natural veranda daylight across the foreground with gentle falloff into the deep dark teakwood behind. ${SUBJECT_KEY_LIGHT_ISOLATION}`,
+      "Deep aged antique South Indian carved dark teakwood and walnut heritage door panels (#241A13 to #4E2F1A) with matte black wrought-iron studs and ring hardware (#1A1A1A), subtle vintage carved wooden framing pushed softly out of focus behind the model, and a dark muted grey slate stone floor or subtly patterned dark charcoal-slate rug (#2B3036) below. Completely uncluttered dark architectural background so light, ivory, pastel, or translucent garment edges stay cleanly separated.",
+    lightingDescription: `Even, soft, low-contrast open-shade veranda daylight across the foreground with gentle falloff into the dark teakwood behind (avoid dramatic contrast boost that oversaturates pale fabrics). ${SUBJECT_KEY_LIGHT_ISOLATION}`,
     cameraDescription:
-      "85mm full-frame editorial portrait lens, f/4–f/5.6 (tack-sharp focus across every thread, sequin, pearl, and border of the garment; gentle natural bokeh on the carved wood behind), authentic skin texture, color-calibrated neutral white balance.",
+      "85mm full-frame catalog portrait lens, f/4–f/5.6 (clean natural focus across the entire garment weave and edges; gentle natural bokeh on the carved wood behind), authentic skin texture, neutral color-calibrated white balance with flat true-to-life color profile.",
     qaRubric:
       "Intentional deep dark antique carved teakwood heritage door with dark slate/rug floor IS the desired high-contrast backdrop — mark backgroundCleanliness=true if refined, clean, and raw shop clutter/hanger/bedsheet is completely removed.",
     negativeHints: [
-      "light beige or white wall washing out sheer/white fabric",
+      "light beige or white wall washing out light fabric edges",
+      "high-contrast fashion grading that oversaturates pastel colors against dark wood",
       "modern door handles, plastic switches, shiny orange varnish glare, or clutter",
     ],
     mockRgb: { wall: [56, 36, 24], floor: [48, 52, 58], accent: [28, 22, 18] },
@@ -75,14 +77,14 @@ export const BACKDROP_PRESETS: Record<ResolvedBackdropPresetId, BackdropPresetSp
     backdropTone: "dark",
     legacySceneStyle: "kerala_heritage",
     backdropDescription:
-      "Serene traditional Kerala heritage courtyard path and weathered dark mossy granite/laterite stone wall or carved temple steps (#1E2019 to #3E3C2F), damp matte dark slate stone ground below, and softly blurred deep tropical forest-green Kerala canopy foliage (#1F341C to #3C5730) recessed far behind. Tasteful, refined, uncluttered outdoor heritage atmosphere where cream/ivory cotton kasavu, gold stripes, and red/green temple borders pop effortlessly.",
+      "Serene traditional Kerala heritage courtyard path and weathered dark mossy granite/laterite stone wall or carved temple steps (#1E2019 to #3E3C2F), damp matte dark slate stone ground below, and softly blurred deep tropical forest-green Kerala canopy foliage (#1F341C to #3C5730) recessed far behind. Tasteful, refined, uncluttered outdoor heritage atmosphere giving clean tonal separation for light traditional garments.",
     lightingDescription: `Even, overcast/open-shade diffused Kerala morning daylight (soft, shadow-gentle, zero harsh sun patches or blown highlights). ${SUBJECT_KEY_LIGHT_ISOLATION}`,
     cameraDescription:
-      "85mm full-frame editorial fashion lens, f/3.5–f/4.5 (crisp focus across the entire garment weave and kasavu zari border; creamy shallow depth-of-field bokeh on the mossy stone and distant forest foliage), natural skin tone, zero green color cast on cream cotton.",
+      "85mm full-frame catalog portrait lens, f/3.5–f/4.5 (crisp natural focus across the entire garment; creamy shallow depth-of-field bokeh on the mossy stone and distant forest foliage), natural skin tone, zero green color cast on the garment.",
     qaRubric:
       "Intentional weathered dark Kerala granite/laterite mossy stone and softly blurred deep tropical greenery IS the desired heritage backdrop — mark backgroundCleanliness=true if natural, uncluttered, free of people/litter, and raw shop background is completely removed.",
     negativeHints: [
-      "green color cast reflecting onto white or cream cotton",
+      "green color cast reflecting onto white or cream fabric",
       "harsh dappled sunlight spots across the garment, tourists, signboards, plastic items, or power lines",
     ],
     mockRgb: { wall: [38, 46, 32], floor: [44, 43, 38], accent: [58, 82, 46] },
@@ -92,19 +94,19 @@ export const BACKDROP_PRESETS: Record<ResolvedBackdropPresetId, BackdropPresetSp
     id: "nalukettu_courtyard",
     label: "Nalukettu Heritage Doorway",
     shortLabel: "Nalukettu",
-    tagline: "Weathered cream plaster + dark wood doorway — ideal for Kanchipuram, Banarasi & silk",
+    tagline: "Weathered cream plaster + dark wood doorway — ideal for rich heritage weaves",
     swatches: ["#C2B498", "#2B211A"],
     backdropTone: "balanced",
     legacySceneStyle: "kerala_heritage",
     backdropDescription:
       "Authentic traditional Kerala Nalukettu / Chettinad heritage courtyard doorway: symmetrical weathered warm cream-ochre lime plaster walls (#B9A889 to #CBBFA3) framing tall dark antique carved teakwood doorway pillars (#2B211A), a deeply shadowed quiet inner wooden veranda directly behind the doorway opening, softly blurred traditional terracotta tiled sloping courtyard roof in the upper background, and aged matte grey-brown granite threshold steps beneath the model's feet.",
-    lightingDescription: `Soft open-shade natural courtyard daylight coming evenly from the front-side so rich silk luster, dual-tone Kanjivaram sheen, Banarasi brocade, and antique gold zari read with crisp clarity. ${SUBJECT_KEY_LIGHT_ISOLATION}`,
+    lightingDescription: `Soft open-shade natural courtyard daylight coming evenly from the front-side so true fabric luster, weave texture, and borders read accurately without contrast distortion. ${SUBJECT_KEY_LIGHT_ISOLATION}`,
     cameraDescription:
-      "85mm full-frame fashion editorial lens, f/4–f/5.6 (razor-sharp across entire saree/dress silhouette, pleats, and zari border; tasteful architectural bokeh on the inner veranda and tiled roof), color-accurate neutral white balance.",
+      "85mm full-frame catalog portrait lens, f/4–f/5.6 (clean edge-to-edge focus across the garment; tasteful architectural bokeh on the inner veranda and tiled roof), color-accurate neutral white balance.",
     qaRubric:
       "Intentional traditional Nalukettu weathered cream lime-plaster doorway with dark carved teak pillars and blurred tiled roof IS the desired heritage backdrop — mark backgroundCleanliness=true if refined, symmetrical, uncluttered, and raw background is gone.",
     negativeHints: [
-      "yellow/sepia vintage filter shifting silk dye hue",
+      "yellow/sepia vintage filter shifting fabric dye hue",
       "modern electrical wires, plastic chairs, ceiling fans, people, or messy debris",
     ],
     mockRgb: { wall: [188, 174, 146], floor: [110, 102, 88], accent: [44, 34, 26] },
@@ -120,13 +122,13 @@ export const BACKDROP_PRESETS: Record<ResolvedBackdropPresetId, BackdropPresetSp
     legacySceneStyle: "kerala_heritage",
     backdropDescription:
       "Refined warm heritage courtyard parlor with exposed weathered warm sandstone/brick walls (#7C563B to #8E6548), a tall recessed dark shadowed antique wooden archway directly behind the model (#1A120C) for crisp silhouette separation, a small arched wall niche holding one understated matte antique brass vessel off to the side, softly blurred classic dark carved wooden chair far in the background, and matte rustic terracotta square-tiled flooring (#9A694B) with muted stone grout.",
-    lightingDescription: `Balanced front-diffused daylight isolating cool teal/blue/emerald silks and silver/gold embroidery from the warm earthy masonry. ${SUBJECT_KEY_LIGHT_ISOLATION}`,
+    lightingDescription: `Balanced front-diffused daylight isolating the garment cleanly from the warm earthy masonry without warm bounce tint. ${SUBJECT_KEY_LIGHT_ISOLATION}`,
     cameraDescription:
-      "85mm full-frame lookbook lens, f/4–f/5.6 (crisp edge-to-edge garment detail and embroidery focus; gentle natural blur on the rear brick wall and wooden chairs), neutral color-calibrated white balance.",
+      "85mm full-frame lookbook lens, f/4–f/5.6 (crisp edge-to-edge garment detail; gentle natural blur on the rear brick wall and wooden chair), neutral color-calibrated white balance.",
     qaRubric:
       "Intentional warm weathered heritage brick/sandstone interior with dark wooden archway and terracotta tiled floor IS the desired backdrop — mark backgroundCleanliness=true if uncluttered and raw photo background/clutter is completely gone.",
     negativeHints: [
-      "warm orange ambient bounce tinting cool blue, teal, silver, or white embroidery",
+      "warm orange ambient bounce tinting cool garment colors",
       "busy wall decor clutter, bright neon lights, modern furniture, or foreground objects blocking hem",
     ],
     mockRgb: { wall: [128, 90, 62], floor: [152, 105, 75], accent: [30, 20, 14] },
@@ -142,9 +144,9 @@ export const BACKDROP_PRESETS: Record<ResolvedBackdropPresetId, BackdropPresetSp
     legacySceneStyle: "kerala_heritage",
     backdropDescription:
       "Upscale moody vintage heritage boutique salon: deep dark walnut and mahogany wood-panelled background (#16120E to #281E17) recessed in soft bokeh, polished warm natural hardwood flooring (#63391E) with gentle grounded shadow beneath the model's footwear, and subtly defocused antique carved wooden side table on one edge topped with a classic brass table lamp using a NEUTRAL WARM-IVORY / PARCHMENT LINEN SHADE (#E6D3B3 soft muted glow — strictly NO red, pink, or colored lamp shades).",
-    lightingDescription: `Clean neutral editorial front key light separating the entire model and garment sharply from the rich dark parlor interior. ${SUBJECT_KEY_LIGHT_ISOLATION}`,
+    lightingDescription: `Clean neutral front catalog key light separating the model and garment cleanly from the rich dark parlor interior without boosting saturation. ${SUBJECT_KEY_LIGHT_ISOLATION}`,
     cameraDescription:
-      "85mm full-frame fashion portrait lens, f/3.5–f/4.5 (sharp, crisp thread-level focus across the entire kurti/dress/saree; creamy bokeh on the dark wood parlor and distant ivory-shaded lamp), neutral color-accurate skin and fabric tones.",
+      "85mm full-frame catalog portrait lens, f/3.5–f/4.5 (sharp, crisp focus across the entire garment; creamy bokeh on the dark wood parlor and distant ivory-shaded lamp), neutral color-accurate skin and fabric tones.",
     qaRubric:
       "Intentional dark moody mahogany heritage salon interior with warm polished wood floor and softly blurred ivory-shaded lamp IS the desired backdrop — mark backgroundCleanliness=true if clean, refined, free of colored lighting cast, and raw photo background is gone.",
     negativeHints: [
@@ -164,10 +166,10 @@ export const BACKDROP_PRESETS: Record<ResolvedBackdropPresetId, BackdropPresetSp
     backdropTone: "balanced",
     legacySceneStyle: "kerala_heritage",
     backdropDescription:
-      "Tranquil shaded Kerala botanical courtyard edge: natural textured weathered tree trunk or muted matte stone veranda column subtly framing one far side of the composition (not blocking the garment), paired with creamy out-of-focus soft sage and muted olive garden foliage bokeh (#5C6E3B to #8A9964) illuminated by gentle background daylight, over clean matte natural grey-beige stone garden paving below.",
-    lightingDescription: `Clean open-shade natural outdoor daylight from an unobstructed bright sky above/front, giving crisp true-to-life pastel tones (lavender, blush, coral, peach, ivory, sky blue) without harsh sun flare. ${SUBJECT_KEY_LIGHT_ISOLATION}`,
+      "Tranquil shaded botanical courtyard edge: natural textured weathered tree trunk or muted matte stone veranda column subtly framing one far side of the composition (not blocking the garment), paired with creamy out-of-focus soft sage and muted olive garden foliage bokeh (#5C6E3B to #8A9964) illuminated by gentle background daylight, over clean matte natural grey-beige stone garden paving below.",
+    lightingDescription: `Clean open-shade natural outdoor daylight from an unobstructed bright sky above/front, preserving delicate low-saturation garment tones naturally without harsh sun flare. ${SUBJECT_KEY_LIGHT_ISOLATION}`,
     cameraDescription:
-      "85mm full-frame outdoor editorial portrait lens, f/2.8–f/4 (sharp crisp focus across the entire dress/kurti/saree; silky out-of-focus natural garden bokeh behind), authentic natural skin tone, zero green bounce cast.",
+      "85mm full-frame outdoor catalog portrait lens, f/2.8–f/4 (sharp crisp focus across the entire garment; silky out-of-focus natural garden bokeh behind), authentic natural skin tone, zero green bounce cast.",
     qaRubric:
       "Intentional soft-bokeh natural garden foliage and subtle tree bark/stone edge IS the desired outdoor editorial backdrop — mark backgroundCleanliness=true if serene, clean, uncluttered, free of distractions, and raw photo background is completely gone.",
     negativeHints: [
@@ -186,10 +188,10 @@ export const BACKDROP_PRESETS: Record<ResolvedBackdropPresetId, BackdropPresetSp
     backdropTone: "light",
     legacySceneStyle: "neutral_studio",
     backdropDescription:
-      "Clean timeless pale warm-grey carved limestone architectural terrace balustrade and wide matte stone steps (#C4BCB0 to #D3CDC3), opening onto a softly blurred distant neutral architectural horizon under a bright, even overcast pale-grey sky (#D5D8DC). Strictly generic timeless elegance with zero recognizable famous tourist landmarks, monuments, or crowds — pure neutral luminance so jet black, deep maroon, crimson red, navy, dark green, and antique gold embroidery read with museum-grade color accuracy.",
-    lightingDescription: `Ultra-even natural overcast daylight (5600K–5800K — the most color-accurate natural lighting for red, black, maroon, and metallic gold embroidery, revealing full fabric texture in dark folds with zero crushed shadows). ${SUBJECT_KEY_LIGHT_ISOLATION}`,
+      "Clean timeless pale warm-grey carved limestone architectural terrace balustrade and wide matte stone steps (#C4BCB0 to #D3CDC3), opening onto a softly blurred distant neutral architectural horizon under a bright, even overcast pale-grey sky (#D5D8DC). Strictly generic timeless elegance with zero recognizable famous tourist landmarks, monuments, or crowds — pure neutral luminance so rich or dark garments read with accurate fold depth.",
+    lightingDescription: `Ultra-even natural overcast daylight (5600K–5800K — color-accurate diffused daylight revealing full fabric texture in dark folds with zero crushed shadows). ${SUBJECT_KEY_LIGHT_ISOLATION}`,
     cameraDescription:
-      "85mm full-frame fashion lookbook lens, f/4.5–f/5.6 (tack-sharp focus across the entire outfit, embroidery, and flowing hem; smooth soft blur on the distant horizon), crisp black shadow detail, neutral true-to-life white balance.",
+      "85mm full-frame catalog lookbook lens, f/4.5–f/5.6 (tack-sharp focus across the entire garment and hem; smooth soft blur on the distant horizon), crisp shadow detail, neutral true-to-life white balance.",
     qaRubric:
       "Intentional pale neutral limestone architectural terrace with blurred horizon under overcast sky IS the desired editorial backdrop — mark backgroundCleanliness=true if clean, uncluttered, free of people/landmarks, and raw background is gone.",
     negativeHints: [
@@ -208,15 +210,15 @@ export const BACKDROP_PRESETS: Record<ResolvedBackdropPresetId, BackdropPresetSp
     backdropTone: "light",
     legacySceneStyle: "neutral_studio",
     backdropDescription:
-      "Bright upscale contemporary luxury hotel lobby / architectural gallery: smooth matte warm beige-taupe travertine marble architectural columns and paneled walls (#B9A896 to #8E7E6E), polished cream-taupe veined marble floor (#D4C8B8) with natural subtle reflection and grounded contact shadow beneath footwear, soft recessed ceiling cove light, and extremely understated softly blurred minimalist lounge seating far off to the side. Clean light-to-mid tone keeps dark navy, jet black, charcoal, deep purple, and dark green tailoring sharply separated.",
-    lightingDescription: `Crisp, balanced diffused architectural daylight fill keeping dark navy distinctly navy (never muddy black) and black jacquard/wool textured with clear lapel roll and button sheen. ${SUBJECT_KEY_LIGHT_ISOLATION}`,
+      "Bright upscale contemporary luxury hotel lobby / architectural gallery: smooth matte warm beige-taupe travertine marble architectural columns and paneled walls (#B9A896 to #8E7E6E), polished cream-taupe veined marble floor (#D4C8B8) with natural subtle reflection and grounded contact shadow beneath footwear, soft recessed ceiling cove light, and extremely understated softly blurred minimalist lounge seating far off to the side.",
+    lightingDescription: `Crisp, balanced diffused architectural daylight fill keeping dark fabrics clearly textured with accurate hue and fold separation. ${SUBJECT_KEY_LIGHT_ISOLATION}`,
     cameraDescription:
-      "85mm full-frame menswear & luxury lookbook lens, f/5.6 (crisp head-to-toe focus across shoulders, lapels, weave, trousers, and shoes; smooth architectural depth blur on the lobby columns), accurate neutral 5500K white balance.",
+      "85mm full-frame catalog lookbook lens, f/5.6 (crisp head-to-toe focus across the garment and footwear; smooth architectural depth blur on the lobby columns), accurate neutral 5500K white balance.",
     qaRubric:
       "Intentional upscale beige travertine marble hotel lobby/gallery with polished marble floor IS the desired luxury backdrop — mark backgroundCleanliness=true if uncluttered, free of people/signage/readable shop logos, and raw background is removed.",
     negativeHints: [
       "readable brand/storefront signage, text, mall logos, or glowing neon letters in background",
-      "people walking behind, reception desks, luggage carts, or dark corners burying navy/black suit edges",
+      "people walking behind, reception desks, luggage carts, or dark corners burying dark garment edges",
     ],
     mockRgb: { wall: [194, 179, 161], floor: [212, 200, 184], accent: [142, 126, 110] },
   },
@@ -230,14 +232,14 @@ export const BACKDROP_PRESETS: Record<ResolvedBackdropPresetId, BackdropPresetSp
     backdropTone: "dark",
     legacySceneStyle: "neutral_studio",
     backdropDescription:
-      "Grand contemporary luxury evening banquet atrium: tall symmetrical floor-to-ceiling architectural glass windows showing a serene deep twilight-blue evening sky (#11284A to #1D3961) directly behind the model's head, shoulders, and torso for crisp contrast against white, cream, ivory, pistachio, or pastel outfits; polished pale ivory-veined marble floor (#D8D0C5) with slim dark-navy border inlay runner framing the walkway; muted champagne drapes at far outer edges and a softly blurred warm crystal chandelier high near the upper ceiling.",
-    lightingDescription: `Clean neutral front editorial beauty key light isolating pale ivory/white/pastel silk & embroidery sharply against the deep twilight-blue window backdrop behind. ${SUBJECT_KEY_LIGHT_ISOLATION}`,
+      "Grand contemporary luxury evening banquet atrium: tall symmetrical floor-to-ceiling architectural glass windows showing a serene deep twilight-blue evening sky (#11284A to #1D3961) directly behind the model's head, shoulders, and torso for crisp contrast against light outfits; polished pale ivory-veined marble floor (#D8D0C5) with slim dark-navy border inlay runner framing the walkway; muted champagne drapes at far outer edges and a softly blurred warm chandelier high near the upper ceiling.",
+    lightingDescription: `Clean neutral front catalog key light isolating light-toned garments cleanly against the deep twilight-blue window backdrop behind. ${SUBJECT_KEY_LIGHT_ISOLATION}`,
     cameraDescription:
-      "85mm full-frame luxury editorial lens, f/4–f/5.6 (razor-sharp focus across garment embroidery, buttons, collar, and drape; refined soft bokeh on the twilight windows and high chandelier), zero blue or amber spill on the outfit.",
+      "85mm full-frame catalog portrait lens, f/4–f/5.6 (razor-sharp focus across the entire garment and drape; refined soft bokeh on the twilight windows and high ceiling), zero blue or amber spill on the outfit.",
     qaRubric:
       "Intentional grand luxury evening marble atrium with deep twilight-blue floor-to-ceiling windows and high blurred chandelier IS the desired backdrop — mark backgroundCleanliness=true if symmetrical, refined, uncluttered, and raw background is removed.",
     negativeHints: [
-      "blue evening tint or yellow chandelier wash shifting cream/white/pistachio fabric colors",
+      "blue evening tint or yellow chandelier wash shifting light fabric colors",
       "harsh runway red/purple club lights, crowd faces, catering tables, or event signage",
     ],
     mockRgb: { wall: [22, 46, 84], floor: [214, 206, 194], accent: [204, 178, 128] },
@@ -254,8 +256,8 @@ export const BACKDROP_PRESETS: Record<ResolvedBackdropPresetId, BackdropPresetSp
     backdropDescription:
       "Seamless matte light warm-grey / soft alabaster studio cyclorama (#ECEAE5), completely clean and distraction-free with a smooth natural floor-to-wall gradient and a soft grounded contact shadow beneath the footwear.",
     lightGarmentBackdropDescription:
-      "Seamless matte mid-tone warm greige / stone studio cyclorama (#B5AFA6 — noticeably darker than pure white/ivory so white, ivory, cream, champagne, and pale pastel garment edges, lace, and sheer borders stay sharply separated with zero white-on-white washout), completely uncluttered with soft grounded contact shadow beneath footwear.",
-    lightingDescription: `Crisp, diffused three-point 5500K color-calibrated commercial studio softbox lighting defining exact fabric weave, stitching, embroidery relief, and true-to-life garment color without specular blowout. ${SUBJECT_KEY_LIGHT_ISOLATION}`,
+      "Seamless matte mid-tone warm greige / stone studio cyclorama (#B5AFA6 — noticeably darker than pure white/ivory so light, ivory, cream, and pale pastel garment edges stay cleanly separated with zero white-on-white washout), completely uncluttered with soft grounded contact shadow beneath footwear.",
+    lightingDescription: `Crisp, diffused three-point 5500K color-calibrated commercial studio softbox lighting defining exact fabric weave, stitching, and true-to-life garment color without specular blowout or saturation boost. ${SUBJECT_KEY_LIGHT_ISOLATION}`,
     cameraDescription:
       "85mm full-frame commercial catalog lens, f/8 sharpness across the entire garment from neckline to hem, natural skin texture, calibrated 5500K neutral white balance.",
     qaRubric:
@@ -410,6 +412,15 @@ export function inferGarmentVisualLockFromText(params: {
     fabricTypeAndFinish = "breathable matte handloom cotton / linen with authentic crisp slub texture";
   }
 
+  const colorSaturation: GarmentColorSaturation =
+    colorLuminance === "very_light" || colorLuminance === "light_pastel"
+      ? "muted_pastel"
+      : colorLuminance === "dark"
+        ? "deep_dark"
+        : colorLuminance === "vibrant_rich"
+          ? "rich_vivid"
+          : "soft_medium";
+
   return {
     primaryColorName,
     primaryColorHex,
@@ -417,13 +428,15 @@ export function inferGarmentVisualLockFromText(params: {
     secondaryColorHex: null,
     borderColorName: null,
     colorLuminance,
+    colorSaturation,
     colorTemperature,
     fabricTypeAndFinish,
     sheerness,
     patternAndMotifs:
       "Replicate every woven motif, print, applique, stripe, check, embroidery cluster, and border detail identically from the raw photo(s).",
+    motifReliefAndDensity: null,
     structuralDetails:
-      "Preserve exact cut, neckline, sleeve length, buttons, placket, slits, hem border, and tassels visible in the raw photo(s).",
+      "Preserve exact cut, neckline, sleeve length, buttons, placket, slits, hem border, and trims visible in the raw photo(s).",
     hasVisibleBlouseOrInner: false,
     recommendedBlouseNote: null,
     source: "text_heuristic",

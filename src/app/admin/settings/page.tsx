@@ -44,7 +44,12 @@ import {
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { mapBackdropPresetToLegacySceneStyle } from "@/lib/ai-queue/backdrop-presets";
-import type { StorefrontSyncMode } from "@/lib/ai-queue/types";
+import type {
+  AiProviderId,
+  AiVisionProviderId,
+  OpenAiImageQuality,
+  StorefrontSyncMode,
+} from "@/lib/ai-queue/types";
 import { apiJson } from "@/lib/api-client";
 import { formatRelativeTime } from "@/lib/format";
 import type {
@@ -64,6 +69,7 @@ interface SettingsApiResponse extends PublicStudioSettings {
 
 const EMPTY_SECRET_INPUTS: Record<SecretFieldName, string> = {
   geminiApiKey: "",
+  openaiApiKey: "",
   deqxUserToken: "",
   deqxApiToken: "",
   s3AccessKeyId: "",
@@ -262,7 +268,7 @@ function SettingsContent() {
 
   const testMut = useMutation({
     mutationFn: (payload: {
-      target: "gemini" | "deqx" | "s3" | "webhook" | "shiftnstyle";
+      target: "gemini" | "openai" | "deqx" | "s3" | "webhook" | "shiftnstyle";
       urlOverride?: string;
     }) =>
       apiJson<{ ok: boolean; message: string }>("/api/admin/settings/test", {
@@ -406,7 +412,7 @@ function SettingsContent() {
       <Tabs value={activeTab} onValueChange={setActiveTab}>
         <TabsList>
           <TabsTrigger value="ai">
-            <Sparkles className="h-3.5 w-3.5" /> AI &amp; Gemini
+            <Sparkles className="h-3.5 w-3.5" /> AI Providers
           </TabsTrigger>
           <TabsTrigger value="deqx">
             <PlugZap className="h-3.5 w-3.5" /> DEQX API
@@ -422,17 +428,29 @@ function SettingsContent() {
           </TabsTrigger>
         </TabsList>
 
-        {/* TAB 1: AI & GEMINI */}
+        {/* TAB 1: AI PROVIDERS (GEMINI & OPENAI) */}
         <TabsContent value="ai">
           <form
             onSubmit={(e) => {
               e.preventDefault();
+              const secrets: Partial<Record<SecretFieldName, string>> = {};
+              if (secretInputs.geminiApiKey.trim()) {
+                secrets.geminiApiKey = secretInputs.geminiApiKey.trim();
+              }
+              if (secretInputs.openaiApiKey.trim()) {
+                secrets.openaiApiKey = secretInputs.openaiApiKey.trim();
+              }
               saveMut.mutate({
                 config: {
                   aiProvider: cfg.aiProvider,
                   geminiImageModel: cfg.geminiImageModel,
                   geminiImageModelPro: cfg.geminiImageModelPro,
                   geminiValidatorModel: cfg.geminiValidatorModel,
+                  openaiImageModel: cfg.openaiImageModel,
+                  openaiImageModelPro: cfg.openaiImageModelPro,
+                  openaiImageQuality: cfg.openaiImageQuality,
+                  openaiVisionModel: cfg.openaiVisionModel,
+                  aiVisionProvider: cfg.aiVisionProvider,
                   defaultBackdropPreset: cfg.defaultBackdropPreset,
                   batchSceneStyle: mapBackdropPresetToLegacySceneStyle(
                     cfg.defaultBackdropPreset,
@@ -441,72 +459,202 @@ function SettingsContent() {
                   aiAutoRetryOnFidelityFail: cfg.aiAutoRetryOnFidelityFail,
                   aiSkipValidation: cfg.aiSkipValidation,
                 },
-                ...(secretInputs.geminiApiKey.trim()
-                  ? { secrets: { geminiApiKey: secretInputs.geminiApiKey.trim() } }
-                  : {}),
+                ...(Object.keys(secrets).length > 0 ? { secrets } : {}),
               });
             }}
             className="bento-glass rounded-[26px] p-6 md:p-7 space-y-5 max-w-3xl"
           >
-            <div className="space-y-1.5">
-              <Label htmlFor="ai-provider">Active AI Provider</Label>
-              <Select
-                value={cfg.aiProvider}
-                onValueChange={(v) => patchCfg({ aiProvider: v as "gemini" | "mock" })}
-              >
-                <SelectTrigger id="ai-provider">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="gemini">Google Gemini (Live Photorealistic)</SelectItem>
-                  <SelectItem value="mock">
-                    Mock Studio Provider (Zero-Cost Local Testing)
-                  </SelectItem>
-                </SelectContent>
-              </Select>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div className="space-y-1.5">
+                <Label htmlFor="ai-provider">Active AI Image Provider</Label>
+                <Select
+                  value={cfg.aiProvider}
+                  onValueChange={(v) => patchCfg({ aiProvider: v as AiProviderId })}
+                >
+                  <SelectTrigger id="ai-provider">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="gemini">Google Gemini (Live Photorealistic)</SelectItem>
+                    <SelectItem value="openai">
+                      OpenAI (GPT Image 2.6 — High-Fidelity Edits)
+                    </SelectItem>
+                    <SelectItem value="mock">
+                      Mock Studio Provider (Zero-Cost Local Testing)
+                    </SelectItem>
+                  </SelectContent>
+                </Select>
+                <p className="text-[11px] text-muted-foreground">
+                  Used by default for DEQX Push API, imports, and queue runs. You can also A/B switch per shot inside Regenerate.
+                </p>
+              </div>
+
+              <div className="space-y-1.5">
+                <Label htmlFor="ai-vision-provider">Vision QA, Visual Lock &amp; Copy Engine</Label>
+                <Select
+                  value={cfg.aiVisionProvider ?? "auto"}
+                  onValueChange={(v) =>
+                    patchCfg({ aiVisionProvider: v as AiVisionProviderId })
+                  }
+                >
+                  <SelectTrigger id="ai-vision-provider">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="auto">
+                      Hybrid Auto (Gemini Flash if set, else OpenAI)
+                    </SelectItem>
+                    <SelectItem value="gemini">Always Google Gemini Flash</SelectItem>
+                    <SelectItem value="openai">Always OpenAI Vision</SelectItem>
+                  </SelectContent>
+                </Select>
+                <p className="text-[11px] text-muted-foreground">
+                  Hybrid Auto pairs OpenAI image edits with fast low-cost Gemini Flash QA &amp; copy whenever GEMINI_API_KEY is saved.
+                </p>
+              </div>
             </div>
 
-            <SecretInputRow
-              id="gemini-key"
-              label="GEMINI_API_KEY"
-              status={data.secrets.geminiApiKey}
-              value={secretInputs.geminiApiKey}
-              onChange={(v) => setSecretInputs((p) => ({ ...p, geminiApiKey: v }))}
-              onClear={() => clearSecret("geminiApiKey")}
-              placeholder="AIzaSy..."
-              hint="Google AI Studio / Gemini Developer API key used for image generation, Vision QA, and product draft copy."
-            />
+            {/* OpenAI Credentials & Models */}
+            <div className="rounded-2xl border border-border/65 bg-muted/20 p-4.5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-xs font-semibold text-foreground">
+                    OpenAI · GPT Image 2.6 (`/v1/images/edits`)
+                  </h3>
+                  <p className="text-[11px] text-muted-foreground">
+                    Multi-reference photorealistic edits at 1024×1536 vertical portrait framing.
+                  </p>
+                </div>
+                {cfg.aiProvider === "openai" && (
+                  <Badge variant="info" className="text-[10px]">
+                    Active Default
+                  </Badge>
+                )}
+              </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div className="space-y-1.5">
-                <Label htmlFor="m-flash">Flash Image Model</Label>
-                <Input
-                  id="m-flash"
-                  value={cfg.geminiImageModel}
-                  onChange={(e) => patchCfg({ geminiImageModel: e.target.value })}
-                  className="font-mono text-xs"
-                />
-                <p className="text-[10px] text-muted-foreground">Kurtis, shirts, dhotis</p>
+              <SecretInputRow
+                id="openai-key"
+                label="OPENAI_API_KEY"
+                status={data.secrets.openaiApiKey}
+                value={secretInputs.openaiApiKey}
+                onChange={(v) => setSecretInputs((p) => ({ ...p, openaiApiKey: v }))}
+                onClear={() => clearSecret("openaiApiKey")}
+                placeholder="sk-proj-..."
+                hint="OpenAI API key (AES-256-GCM encrypted) for GPT Image 2.6 edits and optional GPT-4.1 Vision fallback."
+              />
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                <div className="space-y-1.5">
+                  <Label htmlFor="oai-std">Standard Image Model</Label>
+                  <Input
+                    id="oai-std"
+                    value={cfg.openaiImageModel ?? "gpt-image-2.6-flare"}
+                    onChange={(e) => patchCfg({ openaiImageModel: e.target.value })}
+                    className="font-mono text-xs"
+                  />
+                  <p className="text-[10px] text-muted-foreground">Kurtis, shirts, dhotis</p>
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="oai-pro">Pro Image Model</Label>
+                  <Input
+                    id="oai-pro"
+                    value={cfg.openaiImageModelPro ?? "gpt-image-2.6-sunburst"}
+                    onChange={(e) => patchCfg({ openaiImageModelPro: e.target.value })}
+                    className="font-mono text-xs"
+                  />
+                  <p className="text-[10px] text-muted-foreground">Sarees &amp; formal suits</p>
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="oai-quality">Image Quality</Label>
+                  <Select
+                    value={cfg.openaiImageQuality ?? "high"}
+                    onValueChange={(v) =>
+                      patchCfg({ openaiImageQuality: v as OpenAiImageQuality })
+                    }
+                  >
+                    <SelectTrigger id="oai-quality" className="text-xs">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="high">High (Crisp weaves &amp; borders)</SelectItem>
+                      <SelectItem value="medium">Medium (Faster / lower cost)</SelectItem>
+                    </SelectContent>
+                  </Select>
+                  <p className="text-[10px] text-muted-foreground">1024×1536 portrait</p>
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="oai-vis">Vision Fallback Model</Label>
+                  <Input
+                    id="oai-vis"
+                    value={cfg.openaiVisionModel ?? "gpt-4.1-mini"}
+                    onChange={(e) => patchCfg({ openaiVisionModel: e.target.value })}
+                    className="font-mono text-xs"
+                  />
+                  <p className="text-[10px] text-muted-foreground">Visual lock, QA &amp; copy</p>
+                </div>
               </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="m-pro">Pro Image Model</Label>
-                <Input
-                  id="m-pro"
-                  value={cfg.geminiImageModelPro}
-                  onChange={(e) => patchCfg({ geminiImageModelPro: e.target.value })}
-                  className="font-mono text-xs"
-                />
-                <p className="text-[10px] text-muted-foreground">Sarees &amp; formal suits</p>
+            </div>
+
+            {/* Google Gemini Credentials & Models */}
+            <div className="rounded-2xl border border-border/65 bg-muted/20 p-4.5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-xs font-semibold text-foreground">
+                    Google Gemini · Native Image &amp; Vision
+                  </h3>
+                  <p className="text-[11px] text-muted-foreground">
+                    Used for Gemini image generation and default Hybrid Auto Vision QA &amp; copy.
+                  </p>
+                </div>
+                {cfg.aiProvider === "gemini" && (
+                  <Badge variant="info" className="text-[10px]">
+                    Active Default
+                  </Badge>
+                )}
               </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="m-val">QA &amp; Copy Model</Label>
-                <Input
-                  id="m-val"
-                  value={cfg.geminiValidatorModel}
-                  onChange={(e) => patchCfg({ geminiValidatorModel: e.target.value })}
-                  className="font-mono text-xs"
-                />
-                <p className="text-[10px] text-muted-foreground">Visual lock, QA &amp; draft JSON</p>
+
+              <SecretInputRow
+                id="gemini-key"
+                label="GEMINI_API_KEY"
+                status={data.secrets.geminiApiKey}
+                value={secretInputs.geminiApiKey}
+                onChange={(v) => setSecretInputs((p) => ({ ...p, geminiApiKey: v }))}
+                onClear={() => clearSecret("geminiApiKey")}
+                placeholder="AIzaSy..."
+                hint="Google AI Studio / Gemini Developer API key used for image generation, Vision QA, and product draft copy."
+              />
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="space-y-1.5">
+                  <Label htmlFor="m-flash">Flash Image Model</Label>
+                  <Input
+                    id="m-flash"
+                    value={cfg.geminiImageModel}
+                    onChange={(e) => patchCfg({ geminiImageModel: e.target.value })}
+                    className="font-mono text-xs"
+                  />
+                  <p className="text-[10px] text-muted-foreground">Kurtis, shirts, dhotis</p>
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="m-pro">Pro Image Model</Label>
+                  <Input
+                    id="m-pro"
+                    value={cfg.geminiImageModelPro}
+                    onChange={(e) => patchCfg({ geminiImageModelPro: e.target.value })}
+                    className="font-mono text-xs"
+                  />
+                  <p className="text-[10px] text-muted-foreground">Sarees &amp; formal suits</p>
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="m-val">QA &amp; Copy Model</Label>
+                  <Input
+                    id="m-val"
+                    value={cfg.geminiValidatorModel}
+                    onChange={(e) => patchCfg({ geminiValidatorModel: e.target.value })}
+                    className="font-mono text-xs"
+                  />
+                  <p className="text-[10px] text-muted-foreground">Visual lock, QA &amp; draft JSON</p>
+                </div>
               </div>
             </div>
 
@@ -536,7 +684,7 @@ function SettingsContent() {
                     Auto-retry once on color, pattern, or fabric drift
                   </p>
                   <p className="text-[11px] text-muted-foreground">
-                    If Vision QA detects dye shift, altered motifs, or weave mismatch (and elapsed time is under 28s), automatically regenerates once with stricter correction instructions and keeps the higher-scoring shot.
+                    If Vision QA detects dye shift, pastel oversaturation, altered motifs, or weave mismatch (and elapsed time is under 28s), automatically regenerates once with stricter correction instructions and keeps the higher-scoring shot.
                   </p>
                 </div>
                 <Switch
@@ -548,7 +696,7 @@ function SettingsContent() {
 
               <div className="flex items-center justify-between gap-3 rounded-xl border border-border/60 bg-muted/25 px-4 py-3">
                 <div>
-                  <p className="text-xs font-medium">Skip Gemini Vision QA step</p>
+                  <p className="text-xs font-medium">Skip Vision QA step</p>
                   <p className="text-[11px] text-muted-foreground">
                     Only runs fast binary/resolution check (faster generation, lower token usage, disables automatic fidelity retry).
                   </p>
@@ -562,13 +710,29 @@ function SettingsContent() {
 
             <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-border/50">
               <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={testMut.isPending}
+                onClick={() => testMut.mutate({ target: "openai" })}
+                className="gap-1.5"
+              >
+                {testMut.isPending && testMut.variables?.target === "openai" ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <PlugZap className="h-3.5 w-3.5" />
+                )}
+                Test OpenAI Key
+              </Button>
+              <Button
+                type="button"
                 variant="outline"
                 size="sm"
                 disabled={testMut.isPending}
                 onClick={() => testMut.mutate({ target: "gemini" })}
                 className="gap-1.5"
               >
-                {testMut.isPending ? (
+                {testMut.isPending && testMut.variables?.target === "gemini" ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
                 ) : (
                   <PlugZap className="h-3.5 w-3.5" />

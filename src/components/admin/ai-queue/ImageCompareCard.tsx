@@ -33,6 +33,7 @@ import {
   mapBackdropPresetToLegacySceneStyle,
 } from "@/lib/ai-queue/backdrop-presets";
 import type {
+  AiProviderId,
   BackdropPresetId,
   CatalogSelection,
   ImageComparisonPair,
@@ -68,6 +69,7 @@ export function ImageCompareCard({
   defaultSceneStyle,
   defaultBackdropPreset,
   defaultSecondShotMode,
+  activeProvider,
 }: {
   pair: ImageComparisonPair;
   title: string;
@@ -80,11 +82,13 @@ export function ImageCompareCard({
     backdropPreset: BackdropPresetId;
     secondShotMode: SecondShotMode;
     customInstructions: string;
+    providerOverride?: AiProviderId;
   }) => void;
   regenerating: boolean;
   defaultSceneStyle: SceneStyle;
   defaultBackdropPreset?: BackdropPresetId;
   defaultSecondShotMode: SecondShotMode;
+  activeProvider?: AiProviderId;
 }) {
   const initialBackdrop: BackdropPresetId =
     defaultBackdropPreset ??
@@ -97,6 +101,7 @@ export function ImageCompareCard({
   const [backdropPreset, setBackdropPreset] = useState<BackdropPresetId>(initialBackdrop);
   const [secondShotMode, setSecondShotMode] =
     useState<SecondShotMode>(defaultSecondShotMode);
+  const [engineChoice, setEngineChoice] = useState<"default" | AiProviderId>("default");
   const [extraNote, setExtraNote] = useState("");
   const [inspectOpen, setInspectOpen] = useState(false);
 
@@ -131,6 +136,13 @@ export function ImageCompareCard({
       </Badge>
     );
   };
+
+  const defaultProviderLabel =
+    activeProvider === "openai"
+      ? "OpenAI"
+      : activeProvider === "mock"
+        ? "Mock"
+        : "Gemini";
 
   const sliderId = `compare-slider-${pair.slotLabel}-${pair.index}`;
 
@@ -187,6 +199,24 @@ export function ImageCompareCard({
               <Badge variant="mint" className="text-[10px] font-normal gap-1">
                 <Link2 className="h-2.5 w-2.5" />
                 Same-Model Anchor
+              </Badge>
+            )}
+            {pair.providerId === "openai" && (
+              <Badge
+                variant="info"
+                title={pair.modelId ? `OpenAI · ${pair.modelId}` : "OpenAI GPT Image"}
+                className="text-[10px] font-normal"
+              >
+                OpenAI
+              </Badge>
+            )}
+            {pair.providerId === "gemini" && (
+              <Badge
+                variant="outline"
+                title={pair.modelId ? `Gemini · ${pair.modelId}` : "Google Gemini"}
+                className="text-[10px] font-normal"
+              >
+                Gemini
               </Badge>
             )}
             {pair.providerId === "mock" && (
@@ -250,7 +280,12 @@ export function ImageCompareCard({
       {/* Inline Regenerate Controls */}
       {showRegen && (
         <div className="border-b border-border/60 bg-muted/40 px-5 py-3.5 space-y-2.5">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <div
+            className={cn(
+              "grid grid-cols-1 gap-2.5",
+              pair.index === 1 ? "sm:grid-cols-3" : "sm:grid-cols-2",
+            )}
+          >
             <div className="space-y-1">
               <label className="text-[11px] font-medium text-muted-foreground">
                 Editorial Backdrop
@@ -260,6 +295,27 @@ export function ImageCompareCard({
                 onValueChange={setBackdropPreset}
                 triggerClassName="h-8.5 text-xs"
               />
+            </div>
+            <div className="space-y-1">
+              <label className="text-[11px] font-medium text-muted-foreground">
+                AI Engine
+              </label>
+              <Select
+                value={engineChoice}
+                onValueChange={(v) => setEngineChoice(v as "default" | AiProviderId)}
+              >
+                <SelectTrigger className="h-8.5 text-xs">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="default">
+                    Default ({defaultProviderLabel})
+                  </SelectItem>
+                  <SelectItem value="openai">OpenAI (GPT Image 2.6)</SelectItem>
+                  <SelectItem value="gemini">Google Gemini</SelectItem>
+                  <SelectItem value="mock">Mock Preview</SelectItem>
+                </SelectContent>
+              </Select>
             </div>
             {pair.index === 1 && (
               <div className="space-y-1">
@@ -301,6 +357,9 @@ export function ImageCompareCard({
                   backdropPreset,
                   secondShotMode,
                   customInstructions: extraNote.trim(),
+                  ...(engineChoice !== "default"
+                    ? { providerOverride: engineChoice }
+                    : {}),
                 });
                 setShowRegen(false);
               }}

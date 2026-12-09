@@ -15,6 +15,7 @@ import {
   analyzeRawGarmentVisualLock,
   createDeterministicStudioPng,
   generateCatalogImage,
+  parseModelJsonObject,
   validateGeneratedCatalogImage,
 } from "@/lib/ai-queue/gemini.server";
 import {
@@ -25,11 +26,13 @@ import {
   GARMENT_FIDELITY_SYSTEM_INSTRUCTION,
   buildCatalogPrompt,
 } from "@/lib/ai-queue/prompt-builder";
+import { shouldUseShot1ConsistencyAnchor } from "@/lib/ai-queue/steps.server";
 import {
   BACKDROP_PRESET_IDS,
   IngestTicketMetadataSchema,
   RESOLVED_BACKDROP_PRESET_IDS,
   type GarmentVisualLock,
+  type ImageComparisonPair,
 } from "@/lib/ai-queue/types";
 
 function makeLock(overrides: Partial<GarmentVisualLock> = {}): GarmentVisualLock {
@@ -40,11 +43,13 @@ function makeLock(overrides: Partial<GarmentVisualLock> = {}): GarmentVisualLock
     secondaryColorHex: null,
     borderColorName: "Antique Gold Zari",
     colorLuminance: "very_light",
+    colorSaturation: "muted_pastel",
     colorTemperature: "warm",
     fabricTypeAndFinish: "Sheer silk organza with matte threadwork",
     sheerness: "sheer_organza",
-    patternAndMotifs: "Small scalloped pearl border and scattered floral buttas",
-    structuralDetails: "Unstitched 5.5m saree with woven pallu tassels",
+    patternAndMotifs: "Small scalloped border and scattered floral buttas",
+    motifReliefAndDensity: "flat sparse small motifs — NOT 3D lace",
+    structuralDetails: "Unstitched 5.5m saree with contrast border",
     hasVisibleBlouseOrInner: false,
     recommendedBlouseNote:
       "Plain modest classic elbow-sleeve ivory cream blouse matching exact body color",
@@ -55,10 +60,13 @@ function makeLock(overrides: Partial<GarmentVisualLock> = {}): GarmentVisualLock
 }
 
 describe("Curated Editorial Backdrop Presets (Mahalekshmi Silks Reference)", () => {
-  it("defines all 10 curated presets with valid DB-safe legacy scene mappings and no landmark/red-lamp artifacts", () => {
+  it("defines all 10 curated presets with valid DB-safe legacy scene mappings, no landmark/red-lamp artifacts, and ZERO leaked garment/textile nouns", () => {
     assert.equal(RESOLVED_BACKDROP_PRESET_IDS.length, 10);
     assert.equal(BACKDROP_PRESET_LIST.length, 10);
     assert.equal(BACKDROP_PRESET_IDS[0], "auto");
+
+    const leakedGarmentNounsRe =
+      /\b(pearl|sequin|scalloped|kasavu|tassels?|brocade|kanjivaram|banarasi|sheer organza|zari|peacock|lace appliqu)/i;
 
     for (const preset of BACKDROP_PRESET_LIST) {
       assert.equal(BACKDROP_PRESETS[preset.id].id, preset.id);
@@ -78,6 +86,18 @@ describe("Curated Editorial Backdrop Presets (Mahalekshmi Silks Reference)", () 
       assert.doesNotMatch(
         preset.backdropDescription.toLowerCase(),
         /eiffel tower|red lampshade|crimson lamp/,
+      );
+
+      const combinedSceneCopy = [
+        preset.backdropDescription,
+        preset.lightGarmentBackdropDescription ?? "",
+        preset.lightingDescription,
+        preset.cameraDescription,
+      ].join(" ");
+      assert.doesNotMatch(
+        combinedSceneCopy,
+        leakedGarmentNounsRe,
+        `Preset ${preset.id} must not leak garment-specific textile/embroidery nouns into scene prose`,
       );
     }
 
@@ -302,7 +322,7 @@ describe("Curated Editorial Backdrop Presets (Mahalekshmi Silks Reference)", () 
 });
 
 describe("Category Router & Zero-Drift Prompt Builder", () => {
-  it("routes expanded Indian garment categories and enforces modest folded-saree blouse fallback + South Asian model", () => {
+  it("routes expanded Indian garment categories, keeps generic saree checklists free of leaked textile nouns, and enforces plain unpatterned folded-saree blouse fallback", () => {
     const dhawani = selectCategoryProfile("Dhawani / Half Saree", {
       title: "Royal Purple Silk Dhawani Set",
     });
@@ -310,47 +330,65 @@ describe("Category Router & Zero-Drift Prompt Builder", () => {
     assert.equal(dhawani.resolvedBackdropPreset, "nalukettu_courtyard");
     assert.match(dhawani.modelDescription, /South Asian/i);
 
-    const organza = selectCategoryProfile("Turkish Organza Saree", {
-      title: "Ivory White Scallop Organza Saree",
+    const cottonSaree = selectCategoryProfile("Cotton Silk Saree", {
+      title: "Blush Pink Floral Applique Cotton Saree with Pale Aqua Border",
     });
-    assert.equal(organza.key, "womens_saree");
-    assert.equal(organza.resolvedBackdropPreset, "antique_teak_door");
-    assert.match(organza.stylingNotes.toLowerCase(), /elbow|short[- ]sleeve/);
-    assert.match(organza.stylingNotes.toLowerCase(), /modest|plain/);
+    assert.equal(cottonSaree.key, "womens_saree");
+    assert.match(cottonSaree.stylingNotes.toLowerCase(), /elbow|short[- ]sleeve/);
+    assert.match(cottonSaree.stylingNotes, /100% PLAIN, SOLID, UNPATTERNED, UNEMBELLISHED/);
+    const sareeChecklist = cottonSaree.garmentPreservationChecklist.join(" ");
+    assert.doesNotMatch(
+      sareeChecklist,
+      /\b(zari|kasavu|peacock|tassels|kuchus|kanjivaram|banarasi|pearl|sequin|scalloped|korvai)\b/i,
+      "Generic saree checklist must never inject specific motif/fabric nouns",
+    );
   });
 
-  it("embeds system instruction, IMMUTABLE GARMENT SPECIFICATION, decoupled 5500K lighting, and retry correction block", () => {
-    const lock = makeLock({ hasVisibleBlouseOrInner: false });
-    const profile = selectCategoryProfile("Organza Saree", {
-      title: "Ivory Pearl Organza Saree",
+  it("embeds system instruction, GARMENT FIDELITY LOCK, anti-oversaturation lock, motif relief lock, plain blouse fallback, editPrompt, and retry correction block", () => {
+    const lock = makeLock({
+      primaryColorName: "Muted Dusty Blush Pink",
+      primaryColorHex: "#E3BFC6",
+      borderColorName: "Pale Mint Aqua",
+      colorLuminance: "light_pastel",
+      colorSaturation: "muted_pastel",
+      motifReliefAndDensity:
+        "flat matte sparse white floral fabric appliqué widely spaced on body — NOT 3D lace",
+      hasVisibleBlouseOrInner: false,
+    });
+    const profile = selectCategoryProfile("Cotton Silk Saree", {
+      title: "Pink Floral Applique Cotton Silk Saree with Aqua Blue Border",
       visualLock: lock,
     });
     const size = extractSizeProfile(["free size"], profile.gender, profile.garmentClass);
 
     const built = buildCatalogPrompt({
-      ticketId: "DEQX-TEST-1",
-      title: "Ivory Pearl Organza Saree",
-      productCategory: "Organza Saree",
+      ticketId: "WHK-42B8F0AE",
+      title: "Pink Floral Applique Cotton Silk Saree with Aqua Blue Border",
+      productCategory: "Cotton Silk Saree",
       profile,
       sizeProfile: size,
-      garmentAttributes: ["pearl border", "sheer organza"],
+      garmentAttributes: ["pastel blush pink", "pale aqua border", "flat floral applique"],
       visualLock: lock,
       angle: "cover",
       rawReferenceCount: 2,
       hasShot1ConsistencyAnchor: false,
       fidelityCorrectionReasons: [
-        "Border shifted from antique gold to pale silver — restore antique gold zari.",
+        "Restore muted blush pink — do not oversaturate into bright bubblegum pink.",
       ],
     });
 
     assert.equal(built.systemInstruction, GARMENT_FIDELITY_SYSTEM_INSTRUCTION);
-    assert.match(built.systemInstruction, /5400K|5600K/);
-    assert.match(built.positivePrompt, /IMMUTABLE GARMENT SPECIFICATION/);
-    assert.match(built.positivePrompt, /#EFE9DC/);
-    assert.match(built.positivePrompt, /Companion blouse pairing/);
-    assert.match(built.positivePrompt, /CRITICAL CORRECTION REQUIRED FROM PREVIOUS ATTEMPT/);
-    assert.match(built.positivePrompt, /restore antique gold zari/);
-    assert.match(built.negativePrompt.toLowerCase(), /eiffel|landmark|tattoo|handbag/);
+    assert.match(built.systemInstruction, /5500K/);
+    assert.match(built.positivePrompt, /GARMENT FIDELITY LOCK/);
+    assert.match(built.positivePrompt, /ANTI-OVERSATURATION LOCK/);
+    assert.match(built.positivePrompt, /Motif relief & spacing LOCK/);
+    assert.match(built.positivePrompt, /#E3BFC6/);
+    assert.match(built.positivePrompt, /Folded-saree blouse fallback \(STRICT\)/);
+    assert.match(built.positivePrompt, /CRITICAL FIXES REQUIRED FROM PREVIOUS ATTEMPT/);
+    assert.match(built.positivePrompt, /Restore muted blush pink/);
+    assert.match(built.negativePrompt.toLowerCase(), /eiffel|monuments|tattoo|handbag/);
+    assert.match(built.editPrompt, /CRITICAL DIRECTIVES/);
+    assert.match(built.editPrompt, /GARMENT FIDELITY LOCK/);
 
     const visibleBlousePrompt = buildCatalogPrompt({
       ticketId: "DEQX-TEST-2",
@@ -367,11 +405,11 @@ describe("Category Router & Zero-Drift Prompt Builder", () => {
     assert.match(visibleBlousePrompt.positivePrompt, /Blouse \/ inner piece LOCK: Visible/);
     assert.doesNotMatch(
       visibleBlousePrompt.positivePrompt,
-      /CRITICAL CORRECTION REQUIRED FROM PREVIOUS ATTEMPT/,
+      /CRITICAL FIXES REQUIRED FROM PREVIOUS ATTEMPT/,
     );
   });
 
-  it("keeps DEQX 6-field ingest payload backwards-compatible while accepting optional backdropPreset", () => {
+  it("keeps DEQX 6-field ingest payload backwards-compatible while accepting optional backdropPreset and openai providerOverride", () => {
     const legacy = IngestTicketMetadataSchema.parse({
       title: "Kerala Kasavu Set Saree",
       description: "Pure cotton gold kasavu",
@@ -382,12 +420,14 @@ describe("Category Router & Zero-Drift Prompt Builder", () => {
     });
     assert.equal(legacy.backdropPreset, undefined);
 
-    const withPreset = IngestTicketMetadataSchema.parse({
+    const withPresetAndOpenAi = IngestTicketMetadataSchema.parse({
       title: "Kerala Kasavu Set Saree",
       rawImageUrls: ["https://example.com/cover.jpg"],
       backdropPreset: "antique_teak_door",
+      providerOverride: "openai",
     });
-    assert.equal(withPreset.backdropPreset, "antique_teak_door");
+    assert.equal(withPresetAndOpenAi.backdropPreset, "antique_teak_door");
+    assert.equal(withPresetAndOpenAi.providerOverride, "openai");
   });
 
   it("paints distinct deterministic 600x800 mock studio PNGs per backdrop preset", () => {
@@ -414,7 +454,127 @@ describe("Category Router & Zero-Drift Prompt Builder", () => {
   });
 });
 
-describe("Gemini Visual Lock, Fallback Config & Hard-Fail QA Rules", () => {
+describe("Gemini Visual Lock, JSON Array Unwrapping, Hard-Fail QA & Shot 1 Anchor Guard", () => {
+  it("unwraps single-element JSON arrays returned by Gemini 3.5 Flash without throwing", async () => {
+    assert.deepEqual(parseModelJsonObject('[{"score": 91}]'), { score: 91 });
+    assert.deepEqual(parseModelJsonObject('```json\n[{"ok": true}]\n```'), { ok: true });
+
+    const png = createDeterministicStudioPng({
+      seed: "array-wrap",
+      sceneStyle: "kerala_heritage",
+      angle: "cover",
+    });
+
+    // Stage 0 visual lock wrapped in an array
+    const arrayLockFetch: typeof fetch = async () =>
+      new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify([
+                      {
+                        primaryColorName: "Muted Blush Pink",
+                        primaryColorHex: "#E3C1C8",
+                        secondaryColorName: "Pale Mint Aqua",
+                        secondaryColorHex: "#BEE0E3",
+                        borderColorName: "Pale Mint Aqua",
+                        colorLuminance: "light_pastel",
+                        colorSaturation: "muted_pastel",
+                        colorTemperature: "warm",
+                        fabricTypeAndFinish: "Matte sheer cotton cotta",
+                        sheerness: "semi_sheer",
+                        patternAndMotifs: "Sparse flat white floral appliqué",
+                        motifReliefAndDensity: "flat sparse white cotton appliqué — NOT 3D lace",
+                        structuralDetails: "Folded cotton saree with pale aqua border",
+                        hasVisibleBlouseOrInner: false,
+                        recommendedBlouseNote: "100% plain solid matte blush pink blouse",
+                      },
+                    ]),
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+
+    const lock = await analyzeRawGarmentVisualLock({
+      provider: "gemini",
+      apiKey: "test-key",
+      productCategory: "Cotton Silk Saree",
+      title: "Pink Floral Applique Saree",
+      rawImages: [{ bytes: png, mimeType: "image/png", sourceUrl: "https://example.com/1.png" }],
+      fetchImpl: arrayLockFetch,
+    });
+    assert.equal(lock.source, "gemini_vision");
+    assert.equal(lock.colorSaturation, "muted_pastel");
+    assert.match(lock.motifReliefAndDensity ?? "", /NOT 3D lace/);
+
+    // Vision QA wrapped in an array + oversaturated pastel failing garmentColorMatch
+    const arrayQaFetch: typeof fetch = async () =>
+      new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify([
+                      {
+                        score: 82,
+                        criticalFailure: false,
+                        colorShiftSeverity: "noticeable",
+                        summary: "Muted blush pink was oversaturated into bright bubblegum pink.",
+                        reasons: [
+                          "Pastel blush pink oversaturated into vivid coral pink",
+                          "Invented floral patterned blouse instead of plain solid blouse",
+                        ],
+                        checks: {
+                          anatomyAndLimbs: true,
+                          garmentColorMatch: false,
+                          patternPreservation: false,
+                          structuralDetails: true,
+                          fabricTextureMatch: true,
+                          noHallucinatedObjects: true,
+                          backgroundCleanliness: true,
+                          backgroundContrastOk: true,
+                        },
+                      },
+                    ]),
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+
+    const qa = await validateGeneratedCatalogImage({
+      provider: "gemini",
+      apiKey: "test-key",
+      rawImage: { bytes: png, mimeType: "image/png", sourceUrl: "https://example.com/raw.png" },
+      generatedBytes: png,
+      declaredMimeType: "image/png",
+      productCategory: "Cotton Silk Saree",
+      garmentAttributes: ["pastel blush pink"],
+      visualLock: lock,
+      angle: "cover",
+      sceneStyle: "kerala_heritage",
+      backdropPreset: "antique_teak_door",
+      fetchImpl: arrayQaFetch,
+    });
+
+    assert.equal(qa.status, "failed");
+    assert.equal(qa.checks?.garmentColorMatch, false);
+    assert.equal(qa.checks?.patternPreservation, false);
+    assert.equal(qa.colorShiftSeverity, "noticeable");
+  });
+
   it("falls back to text heuristic in mock mode and parses Gemini Vision JSON lock when live", async () => {
     const mockLock = await analyzeRawGarmentVisualLock({
       provider: "mock",
@@ -424,12 +584,14 @@ describe("Gemini Visual Lock, Fallback Config & Hard-Fail QA Rules", () => {
     });
     assert.equal(mockLock.source, "text_heuristic");
     assert.equal(mockLock.colorLuminance, "dark");
+    assert.equal(mockLock.colorSaturation, "deep_dark");
 
     const heuristicDirect = inferGarmentVisualLockFromText({
       title: "Pure White Linen Shirt",
       productCategory: "Men's Shirt",
     });
     assert.equal(heuristicDirect.colorLuminance, "very_light");
+    assert.equal(heuristicDirect.colorSaturation, "muted_pastel");
 
     const fakeFetch: typeof fetch = async () =>
       new Response(
@@ -446,10 +608,12 @@ describe("Gemini Visual Lock, Fallback Config & Hard-Fail QA Rules", () => {
                       secondaryColorHex: "#B89342",
                       borderColorName: "Antique Gold Zari",
                       colorLuminance: "vibrant_rich",
+                      colorSaturation: "rich_vivid",
                       colorTemperature: "cool",
                       fabricTypeAndFinish: "Lustrous Kanjivaram mulberry silk",
                       sheerness: "opaque",
                       patternAndMotifs: "Woven diamond checks with temple border",
+                      motifReliefAndDensity: "flat woven border motifs, sparse body checks",
                       structuralDetails: "Folded saree with unstitched contrast pallu",
                       hasVisibleBlouseOrInner: false,
                       recommendedBlouseNote:
@@ -501,7 +665,7 @@ describe("Gemini Visual Lock, Fallback Config & Hard-Fail QA Rules", () => {
                   {
                     text: JSON.stringify({
                       score: 86,
-                      status: "passed",
+                      criticalFailure: false,
                       summary: "Looks sharp overall but saree drifted warmer amber.",
                       colorShiftSeverity: "severe",
                       checks: {
@@ -544,6 +708,94 @@ describe("Gemini Visual Lock, Fallback Config & Hard-Fail QA Rules", () => {
     assert.equal(qa.colorShiftSeverity, "severe");
     assert.equal(qa.checks?.garmentColorMatch, false);
     assert.equal(qa.checks?.backgroundContrastOk, true);
+  });
+
+  it("guards Shot 2 consistency anchor so QA-failed or drifted Shot 1 never pollutes Shot 2", () => {
+    const basePair: ImageComparisonPair = {
+      index: 0,
+      slotLabel: "heroShot",
+      angle: "cover",
+      rawUrl: "https://example.com/raw.jpg",
+      aiUrl: "https://example.com/ai-shot1.jpg",
+      storageBackend: "s3",
+      storageKey: "ai-queue/t/shot1.jpg",
+      providerId: "gemini",
+      modelId: "gemini-3-pro-image",
+      sceneStyleUsed: "kerala_heritage",
+      usedShot1Anchor: false,
+      promptUsed: null,
+      negativePromptUsed: null,
+      referenceUrlsUsed: [],
+      modelNotes: null,
+      status: "generated",
+      validation: null,
+      selectedForCatalog: "ai",
+      attempts: 1,
+      attemptLogs: [],
+      durationMs: 5000,
+      errorMessage: null,
+      generatedAt: "2026-12-09T00:00:00.000Z",
+    };
+
+    assert.equal(
+      shouldUseShot1ConsistencyAnchor({
+        ...basePair,
+        validation: {
+          status: "passed",
+          score: 94,
+          criticalFailure: false,
+          colorShiftSeverity: "none",
+          summary: "Passed",
+          reasons: [],
+          checks: {
+            anatomyAndLimbs: true,
+            garmentColorMatch: true,
+            patternPreservation: true,
+            structuralDetails: true,
+            fabricTextureMatch: true,
+            noHallucinatedObjects: true,
+            backgroundCleanliness: true,
+            backgroundContrastOk: true,
+          },
+          validatorModel: "gemini-3.5-flash",
+          mimeType: "image/jpeg",
+          bytes: 50000,
+          dimensions: { width: 1024, height: 1536 },
+          checkedAt: "2026-12-09T00:00:00.000Z",
+        },
+      }),
+      true,
+    );
+
+    assert.equal(
+      shouldUseShot1ConsistencyAnchor({
+        ...basePair,
+        validation: {
+          status: "failed",
+          score: 52,
+          criticalFailure: true,
+          colorShiftSeverity: "noticeable",
+          summary: "Oversaturated pastel pink",
+          reasons: ["Oversaturated"],
+          checks: {
+            anatomyAndLimbs: true,
+            garmentColorMatch: false,
+            patternPreservation: false,
+            structuralDetails: true,
+            fabricTextureMatch: true,
+            noHallucinatedObjects: true,
+            backgroundCleanliness: true,
+            backgroundContrastOk: true,
+          },
+          validatorModel: "gemini-3.5-flash",
+          mimeType: "image/jpeg",
+          bytes: 50000,
+          dimensions: { width: 1024, height: 1536 },
+          checkedAt: "2026-12-09T00:00:00.000Z",
+        },
+      }),
+      false,
+    );
   });
 
   it("strips unsupported systemInstruction/temperature/imageConfig on Gemini HTTP 400 and retries", async () => {

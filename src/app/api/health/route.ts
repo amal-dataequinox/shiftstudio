@@ -16,6 +16,8 @@ export async function GET() {
     mediaBackend: detectActiveMediaBackend(runtime),
     aiProvider: runtime.config.aiProvider,
     geminiConfigured: Boolean(runtime.secrets.geminiApiKey),
+    openaiConfigured: Boolean(runtime.secrets.openaiApiKey),
+    aiVisionProvider: runtime.config.aiVisionProvider,
     deqxConfigured: Boolean(
       runtime.secrets.deqxUserToken || runtime.secrets.deqxApiToken,
     ),
