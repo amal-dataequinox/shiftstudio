@@ -5,16 +5,30 @@ import {
   Check,
   ChevronDown,
   Columns2,
+  Download,
+  Expand,
+  ExternalLink,
+  Eye,
   Link2,
   Loader2,
   RefreshCw,
   SlidersHorizontal,
   X,
+  ZoomIn,
+  ZoomOut,
 } from "lucide-react";
 import { useState } from "react";
 import { BackdropPresetSelect } from "@/components/admin/ai-queue/BackdropPresetSelect";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import {
   Collapsible,
@@ -104,6 +118,8 @@ export function ImageCompareCard({
   const [engineChoice, setEngineChoice] = useState<"default" | AiProviderId>("default");
   const [extraNote, setExtraNote] = useState("");
   const [inspectOpen, setInspectOpen] = useState(false);
+  const [lightboxMode, setLightboxMode] = useState<"ai" | "raw" | "both" | null>(null);
+  const [zoomed, setZoomed] = useState(false);
 
   const rawSrc = resolvePublicImageSrc(pair.rawUrl, cdnBaseUrl);
   const aiSrc = pair.aiUrl ? resolvePublicImageSrc(pair.aiUrl, cdnBaseUrl) : null;
@@ -228,7 +244,7 @@ export function ImageCompareCard({
           <p className="mt-0.5 text-[11.5px] text-muted-foreground">{subtitle}</p>
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
           {aiSrc && (
             <div
               role="group"
@@ -262,6 +278,22 @@ export function ImageCompareCard({
                 Slider
               </button>
             </div>
+          )}
+
+          {aiSrc && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="h-8 rounded-full px-3 text-[11px] gap-1"
+              onClick={() => {
+                setZoomed(false);
+                setLightboxMode("ai");
+              }}
+            >
+              <Eye className="h-3 w-3" />
+              View AI
+            </Button>
           )}
 
           <Button
@@ -381,17 +413,29 @@ export function ImageCompareCard({
           <div className="grid grid-cols-2 gap-3">
             <figure className="space-y-1">
               <div className="bento-photo-mat relative aspect-[3/4] overflow-hidden rounded-[20px] p-1">
-                <div className="relative h-full w-full overflow-hidden rounded-[15px]">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setZoomed(false);
+                    setLightboxMode("raw");
+                  }}
+                  aria-label={`View full raw image for ${title}`}
+                  className="group relative block h-full w-full overflow-hidden rounded-[15px] text-left cursor-zoom-in focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0b1933] dark:focus-visible:ring-[#f1f4f9]"
+                >
                   <img
                     src={rawSrc}
                     alt={`Raw source ${pair.index + 1}`}
-                    className="h-full w-full object-cover"
+                    className="h-full w-full object-cover transition duration-300 group-hover:scale-[1.02]"
                     loading="lazy"
                   />
                   <span className="absolute left-2.5 top-2.5 rounded-full border border-white/15 bg-[#071124]/84 px-2.5 py-0.5 text-[9.5px] font-semibold uppercase tracking-[0.14em] text-white/95 backdrop-blur-md">
                     Raw
                   </span>
-                </div>
+                  <span className="absolute bottom-2.5 right-2.5 inline-flex items-center gap-1 rounded-full border border-white/15 bg-[#071124]/78 px-2 py-1 text-[10px] font-medium text-white/90 backdrop-blur-md transition group-hover:bg-[#071124]/95">
+                    <Expand className="h-3 w-3" />
+                    <span className="hidden sm:inline">View</span>
+                  </span>
+                </button>
               </div>
             </figure>
 
@@ -405,18 +449,30 @@ export function ImageCompareCard({
                       <span>Generating Shot {pair.index + 1}…</span>
                     </div>
                   ) : aiSrc ? (
-                    <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setZoomed(false);
+                        setLightboxMode("ai");
+                      }}
+                      aria-label={`View full AI image for ${title}`}
+                      className="group relative block h-full w-full overflow-hidden rounded-[15px] text-left cursor-zoom-in focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0b1933] dark:focus-visible:ring-[#f1f4f9]"
+                    >
                       <img
                         src={aiSrc}
                         alt={`AI generated ${title}`}
-                        className="h-full w-full object-cover"
+                        className="h-full w-full object-cover object-top transition duration-300 group-hover:scale-[1.02]"
                         loading="lazy"
                       />
                       <span className="absolute left-2.5 top-2.5 inline-flex items-center gap-1.5 rounded-full border border-[#f1f4f9]/45 bg-[#071124]/90 px-2.5 py-0.5 text-[9.5px] font-semibold uppercase tracking-[0.14em] text-[#f4f6fb] backdrop-blur-md">
                         <span className="h-1.5 w-1.5 rounded-full bg-[#f4f6fb] shadow-[0_0_6px_rgba(255,255,255,0.9)]" />
                         AI Studio
                       </span>
-                    </>
+                      <span className="absolute bottom-2.5 right-2.5 inline-flex items-center gap-1 rounded-full border border-[#f1f4f9]/30 bg-[#071124]/82 px-2 py-1 text-[10px] font-medium text-[#f4f6fb] backdrop-blur-md transition group-hover:bg-[#071124]">
+                        <Expand className="h-3 w-3" />
+                        <span className="hidden sm:inline">View full</span>
+                      </span>
+                    </button>
                   ) : pair.status === "failed" ? (
                     <div className="flex flex-col items-center gap-1.5 p-4 text-center text-xs text-rose-500 dark:text-rose-300">
                       <AlertTriangle className="h-5 w-5" />
@@ -442,7 +498,7 @@ export function ImageCompareCard({
               <img
                 src={aiSrc}
                 alt={`AI generated ${title}`}
-                className="h-full w-full object-cover"
+                className="h-full w-full object-cover object-top"
               />
               {/* Clipped top layer: RAW image */}
               <div
@@ -634,6 +690,176 @@ export function ImageCompareCard({
           </Collapsible>
         )}
       </div>
+
+      {/* Full-Resolution Image Viewer Lightbox */}
+      <Dialog
+        open={lightboxMode !== null}
+        onOpenChange={(open) => {
+          if (!open) {
+            setLightboxMode(null);
+            setZoomed(false);
+          }
+        }}
+      >
+        <DialogContent className="max-w-5xl max-h-[92vh]">
+          <DialogHeader className="py-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="min-w-0">
+                <DialogTitle className="text-base">{title}</DialogTitle>
+                <DialogDescription className="mt-0.5 font-mono text-[11px]">
+                  {pair.modelId || "Source image"}
+                  {qa?.dimensions ? ` · ${qa.dimensions.width}×${qa.dimensions.height}` : ""}
+                  {resolvedPresetSpec ? ` · ${resolvedPresetSpec.shortLabel}` : ""}
+                </DialogDescription>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {aiSrc && (
+                  <div
+                    role="group"
+                    aria-label="Lightbox image source"
+                    className="inline-flex rounded-full border border-border/75 bg-muted/55 p-0.5"
+                  >
+                    {(
+                      [
+                        { id: "ai", label: "AI Studio" },
+                        { id: "raw", label: "Raw" },
+                        { id: "both", label: "Side-by-Side" },
+                      ] as const
+                    ).map((tab) => (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        onClick={() => {
+                          setLightboxMode(tab.id);
+                          if (tab.id === "both") setZoomed(false);
+                        }}
+                        className={cn(
+                          "rounded-full px-3 py-1 text-[11px] transition cursor-pointer",
+                          lightboxMode === tab.id
+                            ? "bg-card text-foreground font-semibold shadow-2xs"
+                            : "text-muted-foreground hover:text-foreground",
+                        )}
+                      >
+                        {tab.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {lightboxMode !== "both" && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="h-8 rounded-full px-3 text-[11px] gap-1"
+                    onClick={() => setZoomed((z) => !z)}
+                  >
+                    {zoomed ? (
+                      <>
+                        <ZoomOut className="h-3.5 w-3.5" />
+                        Fit
+                      </>
+                    ) : (
+                      <>
+                        <ZoomIn className="h-3.5 w-3.5" />
+                        100% Zoom
+                      </>
+                    )}
+                  </Button>
+                )}
+              </div>
+            </div>
+          </DialogHeader>
+
+          <div className="flex-1 overflow-auto p-4 sm:p-5">
+            {lightboxMode === "both" && aiSrc ? (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
+                <div className="space-y-1.5">
+                  <p className="text-[10.5px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
+                    Raw Source
+                  </p>
+                  <div className="bento-photo-mat flex items-center justify-center overflow-hidden rounded-[20px] p-1.5">
+                    <img
+                      src={rawSrc}
+                      alt={`Full raw source ${pair.index + 1}`}
+                      className="max-h-[65vh] w-auto max-w-full rounded-[14px] object-contain"
+                    />
+                  </div>
+                </div>
+                <div className="space-y-1.5">
+                  <p className="text-[10.5px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
+                    AI Studio
+                  </p>
+                  <div className="bento-photo-mat flex items-center justify-center overflow-hidden rounded-[20px] p-1.5">
+                    <img
+                      src={aiSrc}
+                      alt={`Full AI generated ${title}`}
+                      className="max-h-[65vh] w-auto max-w-full rounded-[14px] object-contain"
+                    />
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div
+                className={cn(
+                  "flex justify-center",
+                  zoomed ? "items-start" : "items-center",
+                )}
+              >
+                <div className="bento-photo-mat inline-flex overflow-hidden rounded-[22px] p-1.5">
+                  <img
+                    src={lightboxMode === "raw" || !aiSrc ? rawSrc : aiSrc}
+                    alt={
+                      lightboxMode === "raw" || !aiSrc
+                        ? `Full raw source ${pair.index + 1}`
+                        : `Full AI generated ${title}`
+                    }
+                    onClick={() => setZoomed((z) => !z)}
+                    className={cn(
+                      "rounded-[16px] transition",
+                      zoomed
+                        ? "max-w-none w-auto h-auto cursor-zoom-out"
+                        : "max-h-[68vh] w-auto max-w-full object-contain cursor-zoom-in",
+                    )}
+                  />
+                </div>
+              </div>
+            )}
+          </div>
+
+          <DialogFooter className="justify-between py-3">
+            <span className="text-[11px] text-muted-foreground">
+              {lightboxMode === "both"
+                ? "Full uncropped comparison inside neutral color-accurate frames"
+                : zoomed
+                  ? "Showing 100% native resolution — scroll or click image to fit"
+                  : "Showing full uncropped frame — click image to zoom 100%"}
+            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button asChild variant="outline" size="sm" className="h-8 rounded-full px-3 text-[11px] gap-1.5">
+                <a
+                  href={lightboxMode === "raw" || !aiSrc ? rawSrc : aiSrc}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  <ExternalLink className="h-3 w-3" />
+                  Open in New Tab
+                </a>
+              </Button>
+              <Button asChild variant="outline" size="sm" className="h-8 rounded-full px-3 text-[11px] gap-1.5">
+                <a
+                  href={lightboxMode === "raw" || !aiSrc ? rawSrc : aiSrc}
+                  download={`${pair.slotLabel}-${lightboxMode === "raw" ? "raw" : "ai"}.jpg`}
+                >
+                  <Download className="h-3 w-3" />
+                  Download
+                </a>
+              </Button>
+            </div>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </article>
   );
 }
